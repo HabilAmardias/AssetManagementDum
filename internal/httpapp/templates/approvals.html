@@ -1,0 +1,63 @@
+{{define "requests"}}
+  {{if or (.Actor.Roles.Has 2) (.Actor.Roles.Has 4) (.Actor.Roles.Has 8)}}<div class="tabs" aria-label="Filter requests">
+    <a href="/requests" {{if eq .Active "requests"}}aria-current="page"{{end}}>Request activity</a>
+    {{if .Actor.Roles.Has 2}}<a href="/requests?state=pending_checker" {{if eq .Active "checker-queue"}}aria-current="page"{{end}}>Checker queue</a>{{end}}
+    {{if .Actor.Roles.Has 4}}<a href="/requests?state=pending_signer" {{if eq .Active "signer-queue"}}aria-current="page"{{end}}>Signer queue</a>{{end}}
+    {{if .Actor.Roles.Has 1}}<a href="/requests?mine=1" {{if .Data.Own}}aria-current="page"{{end}}>My proposals</a>{{end}}
+  </div>{{end}}
+  <section class="panel">
+    {{template "request-table" .Data.Items}}
+    {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Next page</a></div>{{end}}
+  </section>
+{{end}}
+
+{{define "review"}}
+  {{$r := .Data}}
+  <div class="detail-layout">
+    <section class="panel">
+      <div class="panel-header"><h2>{{title $r.Operation}} asset</h2><span class="pill {{$r.State}}">{{state $r.State}}</span></div>
+      <div class="panel-content"><dl class="details">
+        <dt>Request ID</dt><dd class="mono">{{$r.ID}}</dd>
+        <dt>Submitted by</dt><dd>{{$r.MakerName}} <small class="mono block">{{$r.MakerID}}</small></dd>
+        <dt>Submitted at</dt><dd>{{stamp $r.SubmittedAt}}</dd>
+        {{if $r.BaseVersion}}<dt>Asset version</dt><dd>{{$r.BaseVersion}}</dd>{{end}}
+        {{if $r.Reason}}<dt>Outcome reason</dt><dd>{{$r.Reason}}</dd>{{end}}
+      </dl></div>
+      <div class="table-scroll"><table>
+        <thead><tr><th scope="col">Field</th>{{if ne $r.Operation "create"}}<th scope="col">Current at submission</th>{{end}}{{if ne $r.Operation "delete"}}<th scope="col">Proposed</th>{{end}}</tr></thead>
+        <tbody>
+          <tr><th scope="row">Tag</th>{{if ne $r.Operation "create"}}<td>{{$r.Before.Tag}}</td>{{end}}{{if ne $r.Operation "delete"}}<td>{{$r.After.Tag}}</td>{{end}}</tr>
+          <tr><th scope="row">Name</th>{{if ne $r.Operation "create"}}<td>{{$r.Before.Name}}</td>{{end}}{{if ne $r.Operation "delete"}}<td>{{$r.After.Name}}</td>{{end}}</tr>
+          <tr><th scope="row">Category</th>{{if ne $r.Operation "create"}}<td>{{$r.Before.Category}}</td>{{end}}{{if ne $r.Operation "delete"}}<td>{{$r.After.Category}}</td>{{end}}</tr>
+          <tr><th scope="row">Status</th>{{if ne $r.Operation "create"}}<td>{{$r.Before.Status}}</td>{{end}}{{if ne $r.Operation "delete"}}<td>{{$r.After.Status}}</td>{{end}}</tr>
+          <tr><th scope="row">Location</th>{{if ne $r.Operation "create"}}<td>{{$r.Before.Location}}</td>{{end}}{{if ne $r.Operation "delete"}}<td>{{$r.After.Location}}</td>{{end}}</tr>
+        </tbody>
+      </table></div>
+    </section>
+    <div class="column">
+      <section class="panel">
+        <div class="panel-header"><h2>Decision history</h2></div>
+        <div class="panel-content">
+        {{range $r.Decisions}}<div class="timeline"><strong>{{title .Stage}} · {{title .Choice}}</strong><small class="muted block">{{stamp .When}}</small>
+        <p>{{.ActorName}} <small class="mono block">{{.ActorID}}</small></p>{{if .Reason}}<p>{{.Reason}}</p>{{end}}</div>
+        {{else}}<p class="empty">No decision has been recorded yet.</p>{{end}}
+        </div>
+      </section>
+      {{if or $r.CanCheck $r.CanSign}}
+      <section class="panel">
+        <div class="panel-header"><h2>{{if $r.CanCheck}}Checker{{else}}Signer{{end}} decision</h2></div>
+        <form action="/requests/{{$r.ID}}/{{if $r.CanCheck}}checker{{else}}signer{{end}}-decision" method="post" class="panel-content form-stack">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>Reason for rejection<textarea name="reason" rows="3" maxlength="1000"></textarea></label>
+          <div class="actions"><button class="primary" type="submit" name="decision" value="approve">{{if $r.CanCheck}}Approve for signing{{else}}Approve and apply{{end}}</button>
+          <button class="secondary" type="submit" name="decision" value="reject">Reject</button></div>
+        </form>
+      </section>
+      {{end}}
+    </div>
+  </div>
+  {{if eq .Active "checker-queue"}}<a href="/requests?state=pending_checker" class="spaced inline">Back to Checker queue</a>
+  {{else if eq .Active "signer-queue"}}<a href="/requests?state=pending_signer" class="spaced inline">Back to Signer queue</a>
+  {{else if eq .Active "my-proposals"}}<a href="/requests?mine=1" class="spaced inline">Back to my proposals</a>
+  {{else}}<a href="/requests" class="spaced inline">Back to requests</a>{{end}}
+{{end}}

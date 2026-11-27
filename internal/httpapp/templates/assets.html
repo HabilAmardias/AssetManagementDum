@@ -1,0 +1,61 @@
+{{define "assets"}}
+  <section class="panel">
+    <form class="filters" method="get" action="/assets">
+      <label class="stretch">Search assets<input name="q" type="search" value="{{.Data.Filter.Query}}" placeholder="Name, tag or location"></label>
+      <label>Category<input name="category" value="{{.Data.Filter.Category}}" placeholder="All categories"></label>
+      <label>Status<select name="status"><option value="">All statuses</option>{{range .Data.Statuses}}<option {{if eq . $.Data.Filter.Status}}selected{{end}}>{{.}}</option>{{end}}</select></label>
+      <button type="submit" class="primary">Filter</button><a class="button secondary" href="/assets">Clear</a>
+    </form>
+    {{if .Data.Items}}
+    <div class="table-scroll"><table>
+      <thead><tr><th scope="col">Asset</th><th scope="col">Category</th><th scope="col">Status</th><th scope="col">Location</th><th scope="col">Version</th></tr></thead>
+      <tbody>{{range .Data.Items}}<tr>
+        <td><a class="record" href="/assets/{{.ID}}">{{.Name}}</a><small class="muted block">{{.Tag}}</small></td>
+        <td>{{.Category}}</td><td><span class="pill neutral">{{.Status}}</span></td><td>{{.Location}}</td><td>{{.Version}}</td>
+      </tr>{{end}}</tbody>
+    </table></div>
+    {{else}}<div class="panel-content empty">No assets match this view.</div>{{end}}
+    {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Next page</a></div>{{end}}
+  </section>
+{{end}}
+
+{{define "asset"}}
+  <div class="detail-layout">
+    <section class="panel">
+      <div class="panel-header"><h2>Asset details</h2><span class="pill neutral">{{.Data.Status}}</span></div>
+      <div class="panel-content"><dl class="details">
+      <dt>Asset tag</dt><dd>{{.Data.Tag}}</dd><dt>Name</dt><dd>{{.Data.Name}}</dd><dt>Category</dt><dd>{{.Data.Category}}</dd>
+      <dt>Location</dt><dd>{{.Data.Location}}</dd><dt>Version</dt><dd>{{.Data.Version}}</dd><dt>Asset ID</dt><dd class="mono">{{.Data.ID}}</dd></dl></div>
+    </section>
+    {{if .Actor.Roles.Has 1}}<section class="panel">
+      <div class="panel-header"><h2>Propose a change</h2></div>
+      <div class="panel-content form-stack"><a href="/requests/new?operation=update&amp;asset={{.Data.ID}}" class="button primary">Propose update</a>
+      <a href="/requests/new?operation=delete&amp;asset={{.Data.ID}}" class="button secondary">Propose removal</a></div>
+    </section>{{end}}
+  </div>
+  <a class="spaced inline" href="/assets">Back to asset register</a>
+{{end}}
+
+{{define "proposal"}}
+  <section class="panel form-panel">
+    <div class="panel-header"><h2>{{if eq .Data.Operation "delete"}}Review removal{{else}}Asset details{{end}}</h2></div>
+    <form class="panel-content form-stack" method="post" action="/requests">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="operation" value="{{.Data.Operation}}">
+      <input type="hidden" name="asset_id" value="{{.Data.Asset.ID}}">
+      <input type="hidden" name="version" value="{{.Data.Asset.Version}}">
+      {{if eq .Data.Operation "delete"}}
+      <p>Propose removing <strong>{{.Data.Asset.Name}}</strong> ({{.Data.Asset.Tag}}) from the register.</p>
+      <dl class="details"><dt>Category</dt><dd>{{.Data.Asset.Category}}</dd><dt>Status</dt><dd>{{.Data.Asset.Status}}</dd>
+      <dt>Location</dt><dd>{{.Data.Asset.Location}}</dd><dt>Version</dt><dd>{{.Data.Asset.Version}}</dd></dl>
+      {{else}}<div class="form-grid">
+        <label>Asset name<input name="name" value="{{.Data.Asset.Name}}" maxlength="140" required></label>
+        <label>Asset tag<input name="tag" value="{{.Data.Asset.Tag}}" maxlength="40" placeholder="E.g. IT-042" required></label>
+        <label>Category<input name="category" value="{{.Data.Asset.Category}}" maxlength="80" placeholder="E.g. IT equipment" required></label>
+        <label>Status<select name="status">{{range .Data.Statuses}}<option {{if eq . $.Data.Asset.Status}}selected{{end}}>{{.}}</option>{{end}}</select></label>
+        <label class="wide">Location<input name="location" value="{{.Data.Asset.Location}}" maxlength="120" placeholder="E.g. Jakarta office" required></label>
+      </div>{{end}}
+      <div class="actions"><button type="submit" class="primary">Submit proposal</button><a href="/assets" class="button secondary">Cancel</a></div>
+    </form>
+  </section>
+{{end}}

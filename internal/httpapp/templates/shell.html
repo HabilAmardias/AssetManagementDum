@@ -1,0 +1,159 @@
+{{define "shell"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{.Title}} · Asset Register</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+{{if or (eq .Page "login") (eq .Page "password") (not .Actor.ID)}}
+  <main class="auth-layout">
+    <section class="auth-brand">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">▤</span><span>Asset Register</span></div>
+      <div class="auth-copy">
+        <h1>Company asset management</h1>
+        <p>Track inventory changes from proposal through final approval.</p>
+      </div>
+      <div class="auth-decoration" aria-hidden="true"><i></i><i></i><i></i></div>
+    </section>
+    <div class="auth-panel">
+      <div class="auth-card">
+      {{if eq .Page "login"}}{{template "login" .}}
+      {{else if eq .Page "password"}}{{template "password" .}}
+      {{else}}{{template "error" .}}{{end}}
+      </div>
+    </div>
+  </main>
+{{else}}
+  <a class="skip" href="#main-content">Skip to main content</a>
+  <div class="workspace">
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">▤</span><span>Asset Register</span></a>
+      <div class="company"><span class="company-mark" aria-hidden="true">▦</span><div><small>Company</small><strong>{{.Actor.CompanyName}}</strong></div></div>
+      <nav aria-label="Main navigation">
+        <div class="nav-label">Workspace</div>
+        <a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}><span aria-hidden="true">◫</span>Dashboard</a>
+        <a href="/assets" {{if eq .Active "assets"}}aria-current="page"{{end}}><span aria-hidden="true">▤</span>Asset register</a>
+        {{if .Actor.Roles.Has 1}}<a href="/requests?mine=1" {{if eq .Active "my-proposals"}}aria-current="page"{{end}}><span aria-hidden="true">☷</span>My proposals</a>{{end}}
+        {{if .Actor.Roles.Has 2}}<a href="/requests?state=pending_checker" {{if eq .Active "checker-queue"}}aria-current="page"{{end}}><span aria-hidden="true">☷</span>Checker queue</a>{{end}}
+        {{if .Actor.Roles.Has 4}}<a href="/requests?state=pending_signer" {{if eq .Active "signer-queue"}}aria-current="page"{{end}}><span aria-hidden="true">✓</span>Signer queue</a>{{end}}
+        {{if .Actor.Roles.Has 8}}
+        <a href="/requests" {{if eq .Active "requests"}}aria-current="page"{{end}}><span aria-hidden="true">☷</span>Request activity</a>
+        <div class="nav-label admin-label">Administration</div>
+        <a href="/users" {{if eq .Active "users"}}aria-current="page"{{end}}><span aria-hidden="true">♙</span>Users</a>
+        <a href="/policy" {{if eq .Active "policy"}}aria-current="page"{{end}}><span aria-hidden="true">⚙</span>Security policies</a>
+        <a href="/audit-events" {{if eq .Active "audit"}}aria-current="page"{{end}}><span aria-hidden="true">≡</span>Audit trail</a>
+        {{end}}
+      </nav>
+      <div class="sidebar-footer">
+        <p>{{.Actor.Name}}</p>
+        <div class="foot-links"><a href="/password">Password</a><form action="/logout" method="post">
+        <input type="hidden" name="csrf" value="{{.CSRF}}"><button class="text-button" type="submit">Sign out</button></form></div>
+      </div>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <span>{{.Actor.CompanyName}}<span class="top-divider" aria-hidden="true">/</span>{{.Title}}</span>
+        <span class="top-roles">{{range .Actor.Roles.Names}}<span class="pill neutral">{{.}}</span>{{end}}</span>
+      </header>
+      <main id="main-content" class="main">
+        <div class="page-head">
+          <div><h1>{{.Title}}</h1>{{if .Subtitle}}<p>{{.Subtitle}}</p>{{end}}</div>
+          {{if and (.Actor.Roles.Has 1) (or (eq .Page "dashboard") (eq .Page "assets") (eq .Page "requests"))}}<a class="button primary" href="/requests/new"><span aria-hidden="true">+</span> New proposal</a>{{end}}
+          {{if eq .Page "users"}}<a class="button primary" href="/users/new"><span aria-hidden="true">+</span> Create user</a>{{end}}
+        </div>
+        {{if .Notice}}<div class="notice" role="status">{{.Notice}}</div>{{end}}
+        {{if eq .Page "dashboard"}}{{template "dashboard" .}}
+        {{else if eq .Page "assets"}}{{template "assets" .}}
+        {{else if eq .Page "asset"}}{{template "asset" .}}
+        {{else if eq .Page "requests"}}{{template "requests" .}}
+        {{else if eq .Page "review"}}{{template "review" .}}
+        {{else if eq .Page "proposal"}}{{template "proposal" .}}
+        {{else if eq .Page "users"}}{{template "users" .}}
+        {{else if eq .Page "user"}}{{template "user" .}}
+        {{else if eq .Page "new-user"}}{{template "new-user" .}}
+        {{else if eq .Page "policy"}}{{template "policy" .}}
+        {{else if eq .Page "audit"}}{{template "audit" .}}
+        {{else}}{{template "error" .}}{{end}}
+      </main>
+    </div>
+  </div>
+{{end}}
+</body>
+</html>{{end}}
+
+{{define "login"}}
+  <h2>Sign in</h2>
+  <p class="muted">Use the account provided by your company administrator.</p>
+  {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
+  {{if .Notice}}<div class="notice" role="status">{{.Notice}}</div>{{end}}
+  <form class="form-stack" action="/login" method="post">
+    <label>Username<input name="username" type="text" autocomplete="username" maxlength="64" required autofocus></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+{{end}}
+
+{{define "password"}}
+  <h2>Change password</h2>
+  {{if .Actor.ResetOnly}}<p class="muted">Set a new password to continue to your company workspace.</p>{{else}}<p class="muted">After your password changes, sign in again.</p>{{end}}
+  {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
+  <form class="form-stack" action="/password" method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Current or temporary password<input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label>New password<input name="new_password" type="password" autocomplete="new-password" required></label>
+    <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
+    <button class="primary" type="submit">Update password</button>
+  </form>
+  {{if .Actor.ResetOnly}}<form action="/logout" method="post" class="spaced"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="secondary" type="submit">Sign out</button></form>
+  {{else}}<a class="spaced inline" href="/">Back to dashboard</a>{{end}}
+{{end}}
+
+{{define "error"}}
+  <div class="error" role="alert">{{.Error}}</div>
+  {{if .Actor.ID}}<a class="button secondary spaced" href="/">Back to dashboard</a>{{else}}<a class="button primary spaced" href="/login">Go to sign in</a>{{end}}
+{{end}}
+
+{{define "dashboard"}}
+  <div class="cards">
+    <a class="metric" href="/assets"><div><span>Total assets</span><strong>{{.Data.Summary.Total}}</strong></div><span class="metric-icon blue" aria-hidden="true">▤</span></a>
+    {{if .Actor.Roles.Has 2}}<a class="metric" href="/requests?state=pending_checker"><div><span>Awaiting Checker</span><strong>{{.Data.Summary.Checker}}</strong></div><span class="metric-icon amber" aria-hidden="true">☷</span></a>{{end}}
+    {{if .Actor.Roles.Has 4}}<a class="metric" href="/requests?state=pending_signer"><div><span>Awaiting Signer</span><strong>{{.Data.Summary.Signer}}</strong></div><span class="metric-icon teal" aria-hidden="true">✓</span></a>{{end}}
+  </div>
+  <div class="pair">
+    <section class="panel">
+      <div class="panel-header"><h2>Assets by category</h2></div>
+      <div class="panel-content distribution">
+      {{range .Data.Summary.Categories}}
+        <a href="/assets?category={{.Name}}"><span>{{.Name}}</span><strong>{{.Total}}</strong></a>
+        <meter min="0" max="{{$.Data.Summary.Total}}" value="{{.Total}}" aria-label="{{.Name}} asset count">{{.Total}}</meter>
+      {{else}}<p class="empty">Categories appear after the first asset is approved.</p>{{end}}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-header"><h2>Assets by status</h2></div>
+      <div class="panel-content distribution statuses">
+      {{range .Data.Summary.Statuses}}
+        <a href="/assets?status={{.Name}}"><span>{{.Name}}</span><strong>{{.Total}}</strong></a>
+        <meter min="0" max="{{$.Data.Summary.Total}}" value="{{.Total}}" aria-label="{{.Name}} asset count">{{.Total}}</meter>
+      {{else}}<p class="empty">Asset statuses appear here as inventory is recorded.</p>{{end}}
+      </div>
+    </section>
+  </div>
+  {{if .Actor.Roles}}<section class="panel recent">
+    <div class="panel-header"><h2>Recent requests</h2>{{if eq .Actor.Roles 1}}<a href="/requests?mine=1">My proposals</a>{{else}}<a href="/requests">View requests</a>{{end}}</div>
+    {{template "request-table" .Data.Recent}}
+  </section>{{end}}
+{{end}}
+
+{{define "request-table"}}
+  {{if .}}
+  <div class="table-scroll"><table><thead><tr><th scope="col">Asset</th><th scope="col">Operation</th><th scope="col">State</th><th scope="col">Submitted</th></tr></thead>
+    <tbody>{{range .}}
+      <tr><td><a class="record" href="/requests/{{.ID}}">{{if .After.Name}}{{.After.Name}}{{else}}{{.Before.Name}}{{end}}</a><small class="muted block">#{{short .ID}}</small></td>
+      <td>{{title .Operation}}</td><td><span class="pill {{.State}}">{{state .State}}</span>{{if or .CanCheck .CanSign}}<small class="block">Needs your review</small>{{end}}</td><td>{{date .SubmittedAt}}</td></tr>
+    {{end}}</tbody></table></div>
+  {{else}}<div class="panel-content empty">There are no requests in this view.</div>{{end}}
+{{end}}

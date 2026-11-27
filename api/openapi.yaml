@@ -1,0 +1,435 @@
+openapi: 3.1.0
+info:
+  title: Asset Register API
+  version: 1.0.0
+  description: Company-scoped inventory, account management and independent approval stages.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+paths:
+  /sessions:
+    post:
+      summary: Sign in with a username and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, format: password}
+      responses:
+        '201':
+          description: Returns the session cookie, csrf_token and reset_only
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  csrf_token: {type: string}
+                  reset_only: {type: boolean}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /sessions/current:
+    get:
+      summary: Read the current user, roles and CSRF token
+      responses:
+        '200': {description: Current session metadata}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Sign out
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: Session revoked}
+        default: {$ref: '#/components/responses/Error'}
+  /password:
+    put:
+      summary: Replace a current or temporary password and revoke prior sessions
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: {type: string, format: password}
+                new_password: {type: string, format: password}
+      responses:
+        '204': {description: Password changed. Sign in again.}
+        default: {$ref: '#/components/responses/Error'}
+  /dashboard:
+    get:
+      summary: Read approved asset counts and pending request counts
+      responses:
+        '200':
+          description: Company totals and asset counts by category and status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: {type: integer}
+                  awaiting_checker: {type: integer}
+                  awaiting_signer: {type: integer}
+                  categories: {type: array, items: {$ref: '#/components/schemas/Count'}}
+                  statuses: {type: array, items: {$ref: '#/components/schemas/Count'}}
+        default: {$ref: '#/components/responses/Error'}
+  /assets:
+    get:
+      summary: List approved assets in the current company
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {name: q, in: query, schema: {type: string}}
+        - {name: category, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/AssetStatus'}}
+      responses:
+        '200':
+          description: Asset page
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Asset'}}
+        default: {$ref: '#/components/responses/Error'}
+  /assets/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      summary: Read one approved asset
+      responses:
+        '200':
+          description: Asset
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Asset'}
+        default: {$ref: '#/components/responses/Error'}
+  /requests:
+    get:
+      summary: List visible proposals or open an assigned review queue
+      description: The pending_checker and pending_signer filters require the matching role for a review queue. Set mine=1 to filter your own proposal history by state.
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {name: state, in: query, schema: {$ref: '#/components/schemas/RequestState'}}
+        - {name: mine, in: query, schema: {type: string, enum: ['1']}}
+      responses:
+        '200':
+          description: Visible request page
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  allOf:
+                    - {$ref: '#/components/schemas/Request'}
+                    - {$ref: '#/components/schemas/Eligibility'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Submit an asset change as a Maker
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation]
+              properties:
+                operation: {$ref: '#/components/schemas/Operation'}
+                asset_id: {type: string, description: Required for update and delete}
+                version: {type: integer, minimum: 1, description: Current version for update and delete}
+                fields: {$ref: '#/components/schemas/AssetFields'}
+      responses:
+        '201':
+          description: Submitted request
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Request'}
+        default: {$ref: '#/components/responses/Error'}
+  /requests/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      summary: Read a visible proposal and the recorded decisions
+      responses:
+        '200':
+          description: Proposal, decisions and decision eligibility for the caller
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Request'}
+                  - {$ref: '#/components/schemas/Eligibility'}
+                  - type: object
+                    properties:
+                      decisions: {type: array, items: {$ref: '#/components/schemas/Decision'}}
+                      maker_name: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /requests/{id}/checker-decision:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      summary: Approve for signing or reject a proposal as a Checker
+      security: [{session: [], csrf: []}]
+      requestBody: {$ref: '#/components/requestBodies/Decision'}
+      responses:
+        '200': {$ref: '#/components/responses/Decision'}
+        default: {$ref: '#/components/responses/Error'}
+  /requests/{id}/signer-decision:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      summary: Apply a checked proposal or reject it as a Signer
+      security: [{session: [], csrf: []}]
+      requestBody: {$ref: '#/components/requestBodies/Decision'}
+      responses:
+        '200': {$ref: '#/components/responses/Decision'}
+        default: {$ref: '#/components/responses/Error'}
+  /users:
+    get:
+      summary: List active company users as an Admin
+      parameters: [{$ref: '#/components/parameters/Page'}]
+      responses:
+        '200': {description: Company user page}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create a company user as an Admin
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, name, staff_ref, password]
+              properties:
+                username: {type: string}
+                name: {type: string}
+                staff_ref: {type: string}
+                roles: {$ref: '#/components/schemas/Roles'}
+                password: {type: string, format: password}
+      responses:
+        '201': {description: User created}
+        default: {$ref: '#/components/responses/Error'}
+  /users/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      summary: Read one active company user as an Admin
+      responses:
+        '200': {description: User}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Update a company user’s name and username
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, name]
+              properties:
+                username: {type: string}
+                name: {type: string}
+      responses:
+        '204': {description: User details updated}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Remove a company user as an Admin
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: User removed and sessions revoked}
+        default: {$ref: '#/components/responses/Error'}
+  /users/{id}/roles:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      summary: Replace another company user’s roles
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roles]
+              properties:
+                roles: {$ref: '#/components/schemas/Roles'}
+      responses:
+        '204': {description: Roles saved and prior sessions revoked if roles changed}
+        default: {$ref: '#/components/responses/Error'}
+  /users/{id}/recovery:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      summary: Issue a temporary recovery password
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: {type: string, format: password}
+      responses:
+        '204': {description: Recovery issued and prior sessions revoked}
+        default: {$ref: '#/components/responses/Error'}
+  /policy:
+    get:
+      summary: Read the company policy and current version
+      responses:
+        '200':
+          description: Security and retention policy
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Policy'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Replace the company policy with optimistic version checks
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Policy'}
+      responses:
+        '204': {description: Policy updated}
+        default: {$ref: '#/components/responses/Error'}
+  /audit-events:
+    get:
+      summary: List company audit events as an Admin, newest first
+      parameters:
+        - {name: actor, in: query, schema: {type: string}}
+        - {name: action, in: query, schema: {type: string}}
+        - {name: resource, in: query, schema: {type: string}}
+        - {name: request, in: query, schema: {type: string}}
+        - {name: from, in: query, schema: {type: string}, description: Inclusive UTC date or RFC 3339 timestamp}
+        - {name: to, in: query, schema: {type: string}, description: Inclusive UTC date or exclusive RFC 3339 timestamp}
+        - {name: before, in: query, schema: {type: integer}, description: Return events with IDs less than this cursor}
+      responses:
+        '200':
+          description: Up to 50 audit events
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Event'}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-asset_session
+      description: Local HTTP mode uses the asset_session cookie instead.
+    csrf:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+  parameters:
+    ID: {name: id, in: path, required: true, schema: {type: string}}
+    Page: {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+  requestBodies:
+    Decision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [decision]
+            properties:
+              decision: {type: string, enum: [approve, reject]}
+              reason: {type: string, description: Required for rejection}
+  responses:
+    Decision:
+      description: Recorded decision and resulting stage
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Decision'}
+    Error:
+      description: Operation failed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: {type: integer}
+              error: {type: string}
+  schemas:
+    Operation: {type: string, enum: [create, update, delete]}
+    Roles: {type: array, items: {type: string, enum: [Maker, Checker, Signer, Admin]}}
+    AssetStatus: {type: string, enum: [In use, In storage, Under repair]}
+    RequestState: {type: string, enum: [pending_checker, pending_signer, applied, rejected, invalidated]}
+    Count:
+      type: object
+      properties:
+        name: {type: string}
+        total: {type: integer}
+    AssetFields:
+      type: object
+      properties:
+        tag: {type: string}
+        name: {type: string}
+        category: {type: string}
+        status: {type: string, description: An asset status or blank on a missing proposal side}
+        location: {type: string}
+    Asset:
+      allOf:
+        - {$ref: '#/components/schemas/AssetFields'}
+        - type: object
+          properties:
+            id: {type: string}
+            version: {type: integer}
+    Request:
+      type: object
+      properties:
+        id: {type: string}
+        company_id: {type: string}
+        asset_id: {type: string}
+        maker_id: {type: string}
+        operation: {$ref: '#/components/schemas/Operation'}
+        base_version: {type: integer}
+        before: {$ref: '#/components/schemas/AssetFields'}
+        after: {$ref: '#/components/schemas/AssetFields'}
+        digest: {type: string}
+        state: {$ref: '#/components/schemas/RequestState'}
+        reason: {type: string}
+        submitted_at: {type: string, format: date-time}
+    Decision:
+      type: object
+      properties:
+        stage: {type: string, enum: [checker, signer]}
+        actor_id: {type: string}
+        actor_name: {type: string}
+        decision: {type: string, enum: [approve, reject]}
+        digest: {type: string}
+        reason: {type: string}
+        result: {$ref: '#/components/schemas/RequestState'}
+        when: {type: string, format: date-time}
+    Eligibility:
+      type: object
+      properties:
+        can_check: {type: boolean}
+        can_sign: {type: boolean}
+    Policy:
+      type: object
+      required: [login_limit, lock_minutes, password_min, password_months, retention_days, version]
+      properties:
+        login_limit: {type: integer, minimum: 1, maximum: 100}
+        lock_minutes: {type: integer, minimum: 1, maximum: 10080}
+        password_min: {type: integer, minimum: 15, maximum: 128}
+        password_months: {type: integer, minimum: 1, default: 3}
+        retention_days: {type: integer, minimum: 1}
+        blocked: {type: string, description: Blocklist additions separated by newlines}
+        version: {type: integer}
+    Event:
+      type: object
+      properties:
+        id: {type: integer}
+        company_id: {type: string}
+        actor_id: {type: string}
+        action: {type: string}
+        outcome: {type: string}
+        resource_type: {type: string}
+        resource_id: {type: string}
+        request_id: {type: string}
+        asset_id: {type: string}
+        at: {type: string, format: date-time}
+        detail: {type: object}

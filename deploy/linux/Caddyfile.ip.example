@@ -1,0 +1,14 @@
+# Replace the documentation address with the VPS's public IP.
+# Use a Caddy release that supports the tls issuer's profile option.
+https://203.0.113.1 {
+	tls force_automate {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+		}
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}

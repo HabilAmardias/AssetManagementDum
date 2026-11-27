@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule daily Asset Register audit retention
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

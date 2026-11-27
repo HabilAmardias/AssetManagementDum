@@ -1,0 +1,21 @@
+[Unit]
+Description=Asset Register web and API
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+User=asset_runtime
+Group=asset_runtime
+Environment="ASSET_DATABASE_URL=host=/run/postgresql dbname=asset_register user=asset_runtime sslmode=disable"
+Environment=GOMEMLIMIT=192MiB
+ExecStart=/opt/asset-register/asset-manager serve --listen 127.0.0.1:8080 --trust-proxy
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

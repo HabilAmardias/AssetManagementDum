@@ -1,0 +1,17 @@
+[Unit]
+Description=Expire Asset Register audit events and sessions
+After=postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=asset_retention
+Group=asset_retention
+Environment="ASSET_DATABASE_URL=host=/run/postgresql dbname=asset_register user=asset_retention sslmode=disable"
+Environment=GOMEMLIMIT=192MiB
+ExecStart=/opt/asset-register/asset-manager retain-audit
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+UMask=0077

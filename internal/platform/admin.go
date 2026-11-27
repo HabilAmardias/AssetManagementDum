@@ -1,0 +1,327 @@
+package platform
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
+
+type User struct {
+	ID       string   `json:"id"`
+	Username string   `json:"username"`
+	Name     string   `json:"name"`
+	StaffRef string   `json:"staff_ref"`
+	Roles    []string `json:"roles"`
+	Deleted  bool     `json:"deleted"`
+}
+
+type UserInput struct {
+	Username string   `json:"username"`
+	Name     string   `json:"name"`
+	StaffRef string   `json:"staff_ref"`
+	Roles    []string `json:"roles"`
+	Password string   `json:"password"`
+}
+
+func userDetails(username, name string) (string, string, error) {
+	username = normalize(username)
+	name = strings.TrimSpace(name)
+	if !usernamePattern.MatchString(username) || name == "" || len(name) > 140 {
+		return "", "", problem(400, "Enter a display name and a username of 3–64 letters, digits, dots, dashes or underscores.")
+	}
+	return username, name, nil
+}
+
+func (s *Store) Bootstrap(ctx context.Context, company, username, password string) error {
+	company = strings.TrimSpace(company)
+	if company == "" || len(company) > 140 {
+		return problem(400, "Enter a company name of up to 140 characters.")
+	}
+	username, name, err := userDetails(username, "Administrator")
+	if err != nil {
+		return err
+	}
+	if err := passwordAllowed(password, username, defaults); err != nil {
+		return err
+	}
+	verifier, err := s.hash(ctx, password)
+	if err != nil {
+		return err
+	}
+	a := Actor{ID: randomID(), CompanyID: randomID()}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO companies(id,name) VALUES($1,$2)", a.CompanyID, company); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,company_id,username,name,staff_ref,roles,verifier,password_changed)
+			VALUES($1,$2,$3,$4,'bootstrap-admin',$5,$6,$7)`, a.ID, a.CompanyID, username, name, Admin, verifier, s.now()); err != nil {
+			if unique(err) {
+				return problem(409, "That username is already assigned.")
+			}
+			return err
+		}
+		e := event(a, "user", a.ID, "user.created")
+		e.ActorID = "service:bootstrap"
+		return s.audit(ctx, tx, e)
+	})
+}
+
+func scanUser(row scanRow) (User, error) {
+	var u User
+	var roles Role
+	err := row.Scan(&u.ID, &u.Username, &u.Name, &u.StaffRef, &roles, &u.Deleted)
+	u.Roles = roles.Names()
+	return u, missing(err)
+}
+
+const userColumns = "id,username,name,staff_ref,roles,deleted_at IS NOT NULL"
+
+func (s *Store) User(ctx context.Context, actor Actor, id string) (User, error) {
+	if !actor.Roles.Has(Admin) {
+		return User{}, ErrForbidden
+	}
+	return scanUser(s.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id))
+}
+
+func (s *Store) Users(ctx context.Context, actor Actor, offset int) ([]User, error) {
+	if !actor.Roles.Has(Admin) {
+		return nil, ErrForbidden
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT "+userColumns+" FROM users WHERE company_id=$1 AND deleted_at IS NULL ORDER BY username LIMIT 50 OFFSET $2", actor.CompanyID, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, u)
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) CreateUser(ctx context.Context, actor Actor, in UserInput) (User, error) {
+	if !actor.Roles.Has(Admin) {
+		return User{}, ErrForbidden
+	}
+	username, name, err := userDetails(in.Username, in.Name)
+	if err != nil {
+		return User{}, err
+	}
+	staff := strings.TrimSpace(in.StaffRef)
+	if staff == "" || len(staff) > 100 {
+		return User{}, problem(400, "Enter a verified staff reference of up to 100 characters.")
+	}
+	roles, err := ParseRoles(in.Roles)
+	if err != nil {
+		return User{}, err
+	}
+	p, err := policy(ctx, s.db, actor.CompanyID)
+	if err != nil {
+		return User{}, err
+	}
+	if err := passwordAllowed(in.Password, username, p); err != nil {
+		return User{}, err
+	}
+	verifier, err := s.hash(ctx, in.Password)
+	if err != nil {
+		return User{}, err
+	}
+	u := User{ID: randomID(), Username: username, Name: name, StaffRef: staff, Roles: roles.Names()}
+	err = s.transaction(ctx, func(tx *sql.Tx) error {
+		actor, err := s.authorize(ctx, tx, actor, Admin, false)
+		if err != nil {
+			return err
+		}
+		p, err := policy(ctx, tx, actor.CompanyID)
+		if err != nil {
+			return err
+		}
+		if err := passwordAllowed(in.Password, username, p); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,company_id,username,name,staff_ref,roles,verifier,password_changed)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, u.ID, actor.CompanyID, username, name, staff, roles, verifier, s.now()); err != nil {
+			if unique(err) {
+				return problem(409, "The username or staff reference is already assigned.")
+			}
+			return err
+		}
+		e := event(actor, "user", u.ID, "user.created")
+		e.Detail = map[string]any{"roles": u.Roles}
+		return s.audit(ctx, tx, e)
+	})
+	return u, err
+}
+
+func (s *Store) UpdateUser(ctx context.Context, actor Actor, id string, in UserInput) error {
+	username, name, err := userDetails(in.Username, in.Name)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		actor, err := s.authorize(ctx, tx, actor, Admin, false)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE users SET username=$3,name=$4 WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id, username, name)
+		if unique(err) {
+			return problem(409, "That username is already assigned.")
+		}
+		if err := one(result, err); err != nil {
+			return err
+		}
+		return s.audit(ctx, tx, event(actor, "user", id, "user.updated"))
+	})
+}
+
+func one(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrMissing
+	}
+	return nil
+}
+
+func (s *Store) ChangeRoles(ctx context.Context, actor Actor, id string, roles Role) error {
+	return s.updateAuthority(ctx, actor, id, roles, false)
+}
+
+func (s *Store) DeleteUser(ctx context.Context, actor Actor, id string) error {
+	return s.updateAuthority(ctx, actor, id, 0, true)
+}
+
+func (s *Store) updateAuthority(ctx context.Context, actor Actor, id string, roles Role, remove bool) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		actor, err := s.authorize(ctx, tx, actor, Admin, false)
+		if err != nil {
+			return err
+		}
+		var old Role
+		if err := tx.QueryRowContext(ctx, "SELECT roles FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE", actor.CompanyID, id).Scan(&old); err != nil {
+			return missing(err)
+		}
+		if actor.ID == id && !remove {
+			return ErrForbidden
+		}
+		if old == roles && !remove {
+			return nil
+		}
+		if old.Has(Admin) && !roles.Has(Admin) {
+			var others bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE company_id=$1 AND id<>$2 AND deleted_at IS NULL AND roles & $3<>0)", actor.CompanyID, id, Admin).Scan(&others); err != nil {
+				return err
+			}
+			if !others {
+				return problem(409, "At least one active administrator is required.")
+			}
+		}
+		action := "user.roles_changed"
+		if remove {
+			action = "user.deleted"
+			_, err = tx.ExecContext(ctx, "UPDATE users SET roles=0,deleted_at=$2 WHERE id=$1", id, s.now())
+		} else {
+			_, err = tx.ExecContext(ctx, "UPDATE users SET roles=$2 WHERE id=$1", id, roles)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id=$1", id); err != nil {
+			return err
+		}
+		e := event(actor, "user", id, action)
+		e.Detail = map[string]any{"previous_roles": old.Names(), "roles": roles.Names()}
+		if err := s.audit(ctx, tx, e); err != nil {
+			return err
+		}
+		lost := old &^ roles
+		return s.invalidateAuthority(ctx, tx, actor, id, lost)
+	})
+}
+
+func (s *Store) ResetUser(ctx context.Context, actor Actor, id, password string) error {
+	if !actor.Roles.Has(Admin) || actor.ID == id {
+		return ErrForbidden
+	}
+	p, err := policy(ctx, s.db, actor.CompanyID)
+	if err != nil {
+		return err
+	}
+	u, err := s.User(ctx, actor, id)
+	if err != nil {
+		return err
+	}
+	if err := passwordAllowed(password, u.Username, p); err != nil {
+		return err
+	}
+	verifier, err := s.hash(ctx, password)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		actor, err := s.authorize(ctx, tx, actor, Admin, false)
+		if err != nil {
+			return err
+		}
+		p, err := policy(ctx, tx, actor.CompanyID)
+		if err != nil {
+			return err
+		}
+		var username string
+		if err := tx.QueryRowContext(ctx, "SELECT username FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id).Scan(&username); err != nil {
+			return missing(err)
+		}
+		if err := passwordAllowed(password, username, p); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET verifier=$2,password_changed=$3,force_change=true,
+			temporary_used=false,failures=0,lock_until=NULL WHERE id=$1`, id, verifier, s.now()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id=$1", id); err != nil {
+			return err
+		}
+		return s.audit(ctx, tx, event(actor, "user", id, "auth.recovery_issued"))
+	})
+}
+
+func (s *Store) SetPolicy(ctx context.Context, actor Actor, p Policy) error {
+	if p.LoginLimit < 1 || p.LoginLimit > 100 || p.LockMinutes < 1 || p.LockMinutes > 10080 ||
+		p.PasswordMin < 15 || p.PasswordMin > 128 || p.PasswordMonths < 1 || p.PasswordMonths > 1200 ||
+		p.RetentionDays < 1 || p.RetentionDays > 36500 || len(p.Blocked) > 12000 {
+		return problem(400, "Check the ranges and limits for the policy settings.")
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		actor, err := s.authorize(ctx, tx, actor, Admin, false)
+		if err != nil {
+			return err
+		}
+		old, err := policy(ctx, tx, actor.CompanyID)
+		if err != nil {
+			return err
+		}
+		if p.Version != old.Version {
+			return problem(409, "The policy changed. Reload and apply your edits again.")
+		}
+		p.Version++
+		if _, err := tx.ExecContext(ctx, `UPDATE companies SET login_limit=$2,lock_minutes=$3,password_min=$4,password_months=$5,
+			retention_days=$6,blocked=$7,policy_version=$8 WHERE id=$1`, actor.CompanyID, p.LoginLimit, p.LockMinutes,
+			p.PasswordMin, p.PasswordMonths, p.RetentionDays, p.Blocked, p.Version); err != nil {
+			return err
+		}
+		e := event(actor, "company", actor.CompanyID, "policy.updated")
+		// Blocklist entries can look like passwords. Record changes without storing the terms.
+		old.Blocked, p.Blocked = "", ""
+		e.Detail = map[string]any{"previous": old, "current": p}
+		return s.audit(ctx, tx, e)
+	})
+}
