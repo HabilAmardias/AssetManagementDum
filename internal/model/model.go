@@ -1,4 +1,4 @@
-package platform
+package model
 
 import (
 	"context"
@@ -194,6 +194,8 @@ type scanRow interface {
 type Event struct {
 	ID           int64          `json:"id"`
 	CompanyID    string         `json:"company_id"`
+	DivisionID   string         `json:"division_id,omitempty"`
+	DivisionName string         `json:"division_name,omitempty"`
 	ActorID      string         `json:"actor_id"`
 	ResourceType string         `json:"resource_type"`
 	ResourceID   string         `json:"resource_id"`
@@ -217,13 +219,17 @@ func (s *Store) audit(ctx context.Context, db executor, e Event) error {
 		e.At = s.now()
 	}
 	_, err = db.ExecContext(ctx, `INSERT INTO audit_events(company_id, actor_id, resource_type, resource_id,
-		action, outcome, at, request_id, asset_id, detail) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		e.CompanyID, e.ActorID, e.ResourceType, e.ResourceID, e.Action, e.Outcome, e.At, e.RequestID, e.AssetID, data)
+		action, outcome, at, request_id, asset_id, detail, division_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''))`,
+		e.CompanyID, e.ActorID, e.ResourceType, e.ResourceID, e.Action, e.Outcome, e.At, e.RequestID, e.AssetID, data, e.DivisionID)
 	return err
 }
 
 func event(actor Actor, kind, id, action string) Event {
-	return Event{CompanyID: actor.CompanyID, ActorID: actor.ID, ResourceType: kind, ResourceID: id, Action: action, Outcome: "success"}
+	e := Event{CompanyID: actor.CompanyID, ActorID: actor.ID, ResourceType: kind, ResourceID: id, Action: action, Outcome: "success"}
+	if kind == "user" || kind == "asset" || kind == "request" {
+		e.DivisionID = actor.DivisionID
+	}
+	return e
 }
 
 func (s *Store) Denial(ctx context.Context, actor Actor, kind, id, action string) error {
@@ -236,20 +242,22 @@ func (s *Store) Denial(ctx context.Context, actor Actor, kind, id, action string
 }
 
 type AuditFilter struct {
-	Actor, Action, Resource, Request string
-	From, To                         *time.Time
-	Before                           int64
+	Actor, Action, Resource, Request, Division string
+	From, To                                   *time.Time
+	Before                                     int64
 }
 
 func (s *Store) Events(ctx context.Context, actor Actor, f AuditFilter) ([]Event, error) {
 	if !actor.Roles.Has(Admin) {
 		return nil, ErrForbidden
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,company_id,actor_id,resource_type,resource_id,action,outcome,at,request_id,asset_id,detail
-		FROM audit_events WHERE company_id=$1 AND ($2='' OR actor_id=$2) AND ($3='' OR action=$3)
-		AND ($4='' OR resource_id=$4 OR resource_type=$4) AND ($5='' OR request_id=$5)
-		AND ($6::timestamptz IS NULL OR at >= $6) AND ($7::timestamptz IS NULL OR at < $7)
-		AND ($8::bigint=0 OR id < $8) ORDER BY id DESC LIMIT 50`, actor.CompanyID, f.Actor, f.Action, f.Resource, f.Request, f.From, f.To, f.Before)
+	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.company_id,e.actor_id,e.resource_type,e.resource_id,e.action,e.outcome,e.at,e.request_id,e.asset_id,e.detail,
+		COALESCE(e.division_id,''),COALESCE(d.name,'')
+		FROM audit_events e LEFT JOIN divisions d ON d.company_id=e.company_id AND d.id=e.division_id
+		WHERE e.company_id=$1 AND ($2='' OR e.actor_id=$2) AND ($3='' OR e.action=$3)
+		AND ($4='' OR e.resource_id=$4 OR e.resource_type=$4) AND ($5='' OR e.request_id=$5)
+		AND ($6::timestamptz IS NULL OR e.at >= $6) AND ($7::timestamptz IS NULL OR e.at < $7)
+		AND ($8::bigint=0 OR e.id < $8) AND ($9='' OR e.division_id=$9) ORDER BY e.id DESC LIMIT 50`, actor.CompanyID, f.Actor, f.Action, f.Resource, f.Request, f.From, f.To, f.Before, f.Division)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +266,7 @@ func (s *Store) Events(ctx context.Context, actor Actor, f AuditFilter) ([]Event
 	for rows.Next() {
 		var e Event
 		var detail []byte
-		if err := rows.Scan(&e.ID, &e.CompanyID, &e.ActorID, &e.ResourceType, &e.ResourceID, &e.Action, &e.Outcome, &e.At, &e.RequestID, &e.AssetID, &detail); err != nil {
+		if err := rows.Scan(&e.ID, &e.CompanyID, &e.ActorID, &e.ResourceType, &e.ResourceID, &e.Action, &e.Outcome, &e.At, &e.RequestID, &e.AssetID, &detail, &e.DivisionID, &e.DivisionName); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(detail, &e.Detail); err != nil {

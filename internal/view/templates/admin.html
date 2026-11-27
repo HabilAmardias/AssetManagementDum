@@ -1,9 +1,9 @@
 {{define "users"}}
   <section class="panel">
   {{if .Data.Items}}<div class="table-scroll"><table>
-    <thead><tr><th scope="col">Name</th><th scope="col">Username</th><th scope="col">Staff reference</th><th scope="col">Roles</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Username</th><th scope="col">Staff reference</th><th scope="col">Division</th><th scope="col">Roles</th></tr></thead>
     <tbody>{{range .Data.Items}}<tr><td><a class="record" href="/users/{{.ID}}">{{.Name}}</a></td><td>{{.Username}}</td>
-    <td>{{.StaffRef}}</td><td>{{range .Roles}}<span class="pill neutral">{{.}}</span> {{else}}<span class="muted">None</span>{{end}}</td></tr>{{end}}</tbody>
+    <td>{{.StaffRef}}</td><td>{{.DivisionName}}</td><td>{{range .Roles}}<span class="pill neutral">{{.}}</span> {{else}}<span class="muted">None</span>{{end}}</td></tr>{{end}}</tbody>
   </table></div>{{else}}<div class="panel-content empty">No users in this view.</div>{{end}}
   {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Next page</a></div>{{end}}
   </section>
@@ -18,9 +18,10 @@
         <label>Display name<input name="name" maxlength="140" required></label>
         <label>Username<input name="username" autocomplete="off" maxlength="64" required></label>
         <label>Staff reference<input name="staff_ref" maxlength="100" required></label>
+        <label>Division<select name="division_id" required>{{range .Data.Divisions}}<option value="{{.ID}}" {{if .IsDefault}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
         <label>Temporary password<input name="password" type="password" autocomplete="new-password" required></label>
       </div>
-      <fieldset><legend>Roles</legend><div class="checks">{{range .Data}}<label><input name="roles" type="checkbox" value="{{.}}">{{.}}</label>{{end}}</div></fieldset>
+      <fieldset><legend>Roles</legend><div class="checks">{{range .Data.Roles}}<label><input name="roles" type="checkbox" value="{{.}}">{{.}}</label>{{end}}</div></fieldset>
       <p class="muted">Share the temporary password privately. The user will replace it on first sign-in.</p>
       <div class="actions"><button type="submit" class="primary">Create account</button><a href="/users" class="button secondary">Cancel</a></div>
     </form>
@@ -51,6 +52,15 @@
     </section>
   </div>
   <div class="pair spaced">
+    <section class="panel">
+      <div class="panel-header"><h2>Division assignment</h2></div>
+      <form action="/users/{{$u.ID}}/division" method="post" class="panel-content form-stack">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>Division<select name="division_id" required>{{range .Data.Divisions}}<option value="{{.ID}}" {{if eq .ID $u.DivisionID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+        <p class="muted">Moving the account signs it out and invalidates open requests it submitted or checked.</p>
+        <button type="submit" class="primary">Save division</button>
+      </form>
+    </section>
     {{if ne $u.ID .Actor.ID}}<section class="panel">
       <div class="panel-header"><h2>Password recovery</h2></div>
       <form action="/users/{{$u.ID}}/recovery" method="post" class="panel-content form-stack">
@@ -70,6 +80,31 @@
     </section>
   </div>
   <a class="spaced inline" href="/users">Back to users</a>
+{{end}}
+
+{{define "divisions"}}
+  <div class="detail-layout">
+    <section class="panel">
+      <div class="panel-header"><h2>Company divisions</h2></div>
+      <div class="panel-content form-stack">
+      {{range .Data}}
+        <form action="/divisions/{{.ID}}" method="post" class="form-stack">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label>Division name{{if .IsDefault}} (default){{end}}<input name="name" value="{{.Name}}" maxlength="100" required></label>
+          <button type="submit" class="secondary">Save name</button>
+        </form>
+      {{end}}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-header"><h2>Add division</h2></div>
+      <form action="/divisions" method="post" class="panel-content form-stack">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>Division name<input name="name" maxlength="100" required></label>
+        <button type="submit" class="primary">Create division</button>
+      </form>
+    </section>
+  </div>
 {{end}}
 
 {{define "policy"}}
@@ -102,15 +137,17 @@
       <label>Action<input name="action" value="{{.Data.Filter.Action}}" placeholder="approval.signed"></label>
       <label>Resource type or ID<input name="resource" value="{{.Data.Filter.Resource}}"></label>
       <label>Request ID<input name="request" value="{{.Data.Filter.Request}}"></label>
+      <label>Division<select name="division"><option value="">All divisions</option>{{range .Data.Divisions}}<option value="{{.ID}}" {{if eq .ID $.Data.Filter.Division}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
       <label>From (UTC)<input name="from" type="date" value="{{.Data.From}}"></label>
       <label>Through (UTC)<input name="to" type="date" value="{{.Data.To}}"></label>
       <button type="submit" class="primary">Filter</button><a class="button secondary" href="/audit-events">Clear</a>
     </form>
     {{if .Data.Items}}<div class="table-scroll"><table>
-      <thead><tr><th scope="col">Time</th><th scope="col">Action</th><th scope="col">Actor ID</th><th scope="col">Resource</th><th scope="col">Outcome</th></tr></thead>
+      <thead><tr><th scope="col">Time</th><th scope="col">Action</th><th scope="col">Actor ID</th><th scope="col">Division</th><th scope="col">Resource</th><th scope="col">Outcome</th></tr></thead>
       <tbody>{{range .Data.Items}}<tr><td>{{stamp .At}}<small class="block muted">Event {{.ID}}</small></td>
       <td><strong>{{.Action}}</strong>{{if .Detail}}<details><summary>Event details</summary><pre>{{json .Detail}}</pre></details>{{end}}</td>
       <td><code title="{{.ActorID}}">{{short .ActorID}}</code></td>
+      <td>{{.DivisionName}}</td>
       <td><span>{{title .ResourceType}}</span> <code title="{{.ResourceID}}">{{short .ResourceID}}</code>
       {{if .RequestID}}<small class="block"><a href="/audit-events?request={{.RequestID}}">Request #{{short .RequestID}}</a></small>{{end}}</td>
       <td><span class="pill {{.Outcome}}">{{title .Outcome}}</span></td></tr>{{end}}</tbody>

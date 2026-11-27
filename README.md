@@ -30,6 +30,8 @@ Open [the local web app](http://127.0.0.1:8080/login). Sign in as the administra
 
 The Maker role enables create, update and removal proposals and the **My proposals** menu. The Checker and Signer roles each enable their own queue. An account with several roles sees the menus for those roles and can participate in only one stage per request. Admins can inspect request activity and the audit trail.
 
+Inventory and approval work are scoped to the active account’s division. Admins create divisions under **Divisions** and assign accounts through **Users**. Existing companies start with a **General** division that holds their existing records. See the [division design and MVC architecture](docs/divisions-and-mvc.md).
+
 ## API
 
 See [the OpenAPI contract](api/openapi.yaml) for the JSON routes. API clients save the session cookie and the csrf_token returned by POST /api/v1/sessions. Send both the cookie and the X-CSRF-Token header on authenticated writes. The browser uses the same workflow operations with ordinary form submissions. GET /healthz checks the database connection.
@@ -42,7 +44,7 @@ go test ./...
 ASSET_TEST_DATABASE_URL="$ASSET_DATABASE_URL" go test -race -count=1 ./...
 ```
 
-The integration tests create and remove isolated schemas in the database identified by ASSET_TEST_DATABASE_URL. They cover staged approvals, company isolation, session changes, lockout, password expiry, retention, duplicate decisions, stale changes and rollback when writing the audit event fails.
+The integration tests create and remove isolated schemas in the database identified by ASSET_TEST_DATABASE_URL. They cover staged approvals, company and division isolation, migration of pending proposals, session changes, lockout, password expiry, retention, duplicate decisions, stale changes and rollback when an audit write fails.
 
 ## VPS configuration
 

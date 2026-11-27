@@ -1,4 +1,4 @@
-package platform
+package model
 
 import (
 	"context"
@@ -29,14 +29,16 @@ type Proposal struct {
 	BaseVersion int64  `json:"base_version"`
 	Before      Fields `json:"before"`
 	After       Fields `json:"after"`
+	DivisionID  string `json:"division_id,omitempty"`
 }
 
 type Request struct {
 	Proposal
-	Digest      string    `json:"digest"`
-	State       string    `json:"state"`
-	Reason      string    `json:"reason,omitempty"`
-	SubmittedAt time.Time `json:"submitted_at"`
+	Digest        string    `json:"digest"`
+	State         string    `json:"state"`
+	Reason        string    `json:"reason,omitempty"`
+	SubmittedAt   time.Time `json:"submitted_at"`
+	DigestVersion int       `json:"-"`
 }
 
 type Decision struct {
@@ -71,13 +73,17 @@ type ListedRequest struct {
 	CanSign  bool `json:"can_sign"`
 }
 
-func proposalDigest(p Proposal) string {
+func proposalDigest(p Proposal, version int) string {
+	if version == 1 {
+		// Old Checker decisions refer to the original digest. Migration assigns the legacy division separately.
+		p.DivisionID = ""
+	}
 	data, _ := json.Marshal(p)
 	hash := digest(string(data))
 	return hex.EncodeToString(hash[:])
 }
 
-const requestColumns = "r.id,r.company_id,r.asset_id,r.maker_id,r.operation,r.base_version,r.before_data,r.after_data,r.digest,r.state,r.reason,r.submitted_at"
+const requestColumns = "r.id,r.company_id,r.asset_id,r.maker_id,r.operation,r.base_version,r.before_data,r.after_data,r.digest,r.state,r.reason,r.submitted_at,r.division_id,r.digest_version"
 
 // Request queries share the same company, actor and workflow-role parameters.
 const requestEligibility = `
@@ -98,7 +104,7 @@ func scanRequest(row scanRow, extra ...any) (Request, error) {
 	var r Request
 	var before, after []byte
 	dest := []any{&r.ID, &r.CompanyID, &r.AssetID, &r.MakerID, &r.Operation, &r.BaseVersion, &before,
-		&after, &r.Digest, &r.State, &r.Reason, &r.SubmittedAt}
+		&after, &r.Digest, &r.State, &r.Reason, &r.SubmittedAt, &r.DivisionID, &r.DigestVersion}
 	err := row.Scan(append(dest, extra...)...)
 	if err != nil {
 		return Request{}, missing(err)
@@ -115,7 +121,7 @@ func (s *Store) Requests(ctx context.Context, actor Actor, state string, own boo
 		return nil, ErrForbidden
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT "+requestColumns+",review_access.can_check,review_access.can_sign FROM requests r "+requestEligibility+`
-		WHERE r.company_id=$1 AND ($6='' OR r.state=$6)
+		WHERE r.company_id=$1 AND r.division_id=$9 AND ($6='' OR r.state=$6)
 		AND CASE
 			WHEN $7 THEN r.maker_id=$2
 			WHEN $6='pending_checker' THEN review_access.can_check
@@ -123,7 +129,7 @@ func (s *Store) Requests(ctx context.Context, actor Actor, state string, own boo
 			ELSE `+requestVisible+`
 		END
 		ORDER BY r.submitted_at DESC,r.id DESC LIMIT 50 OFFSET $8`,
-		actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), state, own, offset)
+		actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), state, own, offset, actor.DivisionID)
 	if err != nil {
 		return nil, err
 	}
@@ -162,8 +168,8 @@ func (s *Store) Review(ctx context.Context, actor Actor, id string) (Review, err
 	review := Review{Decisions: []Decision{}}
 	r, err := scanRequest(s.db.QueryRowContext(ctx, "SELECT "+requestColumns+`,u.name,review_access.can_check,review_access.can_sign
 		FROM requests r JOIN users u ON u.company_id=r.company_id AND u.id=r.maker_id `+requestEligibility+`
-		WHERE r.company_id=$1 AND r.id=$6 AND `+requestVisible,
-		actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), id),
+		WHERE r.company_id=$1 AND r.division_id=$7 AND r.id=$6 AND `+requestVisible,
+		actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), id, actor.DivisionID),
 		&review.MakerName, &review.CanCheck, &review.CanSign)
 	if err != nil {
 		return Review{}, err
@@ -192,7 +198,7 @@ func (s *Store) Submit(ctx context.Context, actor Actor, in Submission) (Request
 	if in.Operation != "create" && in.Operation != "update" && in.Operation != "delete" {
 		return Request{}, problem(400, "Choose create, update or delete.")
 	}
-	r := Request{Proposal: Proposal{ID: randomID(), CompanyID: actor.CompanyID, MakerID: actor.ID, Operation: in.Operation, AssetID: in.AssetID}, State: PendingChecker}
+	r := Request{Proposal: Proposal{ID: randomID(), CompanyID: actor.CompanyID, DivisionID: actor.DivisionID, MakerID: actor.ID, Operation: in.Operation, AssetID: in.AssetID}, State: PendingChecker, DigestVersion: 2}
 	if in.Operation != "delete" {
 		fields, err := normalizeFields(in.Fields)
 		if err != nil {
@@ -208,7 +214,7 @@ func (s *Store) Submit(ctx context.Context, actor Actor, in Submission) (Request
 		if in.Operation == "create" {
 			r.AssetID = randomID()
 		} else {
-			a, err := getAsset(ctx, tx, actor.CompanyID, in.AssetID)
+			a, err := getAsset(ctx, tx, actor.CompanyID, actor.DivisionID, in.AssetID)
 			if err != nil {
 				return err
 			}
@@ -220,11 +226,11 @@ func (s *Store) Submit(ctx context.Context, actor Actor, in Submission) (Request
 		if r.Before == r.After {
 			return problem(400, "Change at least one asset field before submitting.")
 		}
-		r.Digest = proposalDigest(r.Proposal)
+		r.Digest = proposalDigest(r.Proposal, r.DigestVersion)
 		r.SubmittedAt = s.now()
-		_, err = tx.ExecContext(ctx, `INSERT INTO requests(id,company_id,asset_id,maker_id,operation,base_version,before_data,after_data,digest,state,submitted_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, r.ID, r.CompanyID, r.AssetID, r.MakerID, r.Operation, r.BaseVersion,
-			r.Before, r.After, r.Digest, r.State, r.SubmittedAt)
+		_, err = tx.ExecContext(ctx, `INSERT INTO requests(id,company_id,asset_id,maker_id,operation,base_version,before_data,after_data,digest,state,submitted_at,division_id,digest_version)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, r.ID, r.CompanyID, r.AssetID, r.MakerID, r.Operation, r.BaseVersion,
+			r.Before, r.After, r.Digest, r.State, r.SubmittedAt, r.DivisionID, r.DigestVersion)
 		if err != nil {
 			return err
 		}
@@ -235,24 +241,25 @@ func (s *Store) Submit(ctx context.Context, actor Actor, in Submission) (Request
 
 func requestEvent(a Actor, r Request, action string) Event {
 	e := event(a, "request", r.ID, action)
+	e.DivisionID = r.DivisionID
 	e.RequestID, e.AssetID = r.ID, r.AssetID
 	e.Detail = map[string]any{"digest": r.Digest, "operation": r.Operation, "state": r.State}
 	return e
 }
 
-func eligible(ctx context.Context, db rowSource, company, id string, role Role) (bool, error) {
+func eligible(ctx context.Context, db rowSource, company, division, id string, role Role) (bool, error) {
 	var ok bool
-	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL AND roles & $3<>0)",
-		company, id, role).Scan(&ok)
+	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE company_id=$1 AND division_id=$2 AND id=$3 AND deleted_at IS NULL AND roles & $4<>0)",
+		company, division, id, role).Scan(&ok)
 	return ok, err
 }
 
 func staleReason(ctx context.Context, tx *sql.Tx, r Request) (string, error) {
-	if r.Digest != proposalDigest(r.Proposal) {
+	if r.Digest != proposalDigest(r.Proposal, r.DigestVersion) {
 		return "The stored proposal changed after submission.", nil
 	}
 	if r.Operation != "create" {
-		a, err := getAsset(ctx, tx, r.CompanyID, r.AssetID)
+		a, err := getAsset(ctx, tx, r.CompanyID, r.DivisionID, r.AssetID)
 		if errors.Is(err, ErrMissing) || (err == nil && a.Version != r.BaseVersion) {
 			return "The asset changed after submission.", nil
 		}
@@ -262,8 +269,8 @@ func staleReason(ctx context.Context, tx *sql.Tx, r Request) (string, error) {
 	}
 	if r.Operation != "delete" {
 		var exists bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM assets WHERE company_id=$1 AND tag=$2 AND id<>$3 AND removed_at IS NULL)",
-			r.CompanyID, r.After.Tag, r.AssetID).Scan(&exists)
+		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM assets WHERE company_id=$1 AND division_id=$2 AND tag=$3 AND id<>$4 AND removed_at IS NULL)",
+			r.CompanyID, r.DivisionID, r.After.Tag, r.AssetID).Scan(&exists)
 		if err != nil {
 			return "", err
 		}
@@ -276,8 +283,8 @@ func staleReason(ctx context.Context, tx *sql.Tx, r Request) (string, error) {
 
 func (s *Store) closeStale(ctx context.Context, tx *sql.Tx, actor Actor, r Request, reason string) error {
 	r.State = Invalidated
-	if _, err := tx.ExecContext(ctx, "UPDATE requests SET state=$3,reason=$4 WHERE company_id=$1 AND id=$2",
-		r.CompanyID, r.ID, r.State, reason); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE requests SET state=$4,reason=$5 WHERE company_id=$1 AND division_id=$2 AND id=$3",
+		r.CompanyID, r.DivisionID, r.ID, r.State, reason); err != nil {
 		return err
 	}
 	e := requestEvent(actor, r, "request.invalidated")
@@ -285,7 +292,7 @@ func (s *Store) closeStale(ctx context.Context, tx *sql.Tx, actor Actor, r Reque
 	return s.audit(ctx, tx, e)
 }
 
-func (s *Store) invalidateAuthority(ctx context.Context, tx *sql.Tx, actor Actor, id string, lost Role) error {
+func (s *Store) invalidateAuthority(ctx context.Context, tx *sql.Tx, actor Actor, id string, lost Role, reason string) error {
 	if lost&(Maker|Checker) == 0 {
 		return nil
 	}
@@ -311,7 +318,7 @@ func (s *Store) invalidateAuthority(ctx context.Context, tx *sql.Tx, actor Actor
 		return err
 	}
 	for _, r := range requests {
-		if err := s.closeStale(ctx, tx, actor, r, "A participant no longer has the required authority."); err != nil {
+		if err := s.closeStale(ctx, tx, actor, r, reason); err != nil {
 			return err
 		}
 	}
@@ -344,7 +351,7 @@ func (s *Store) Decide(ctx context.Context, actor Actor, id, stage, choice, reas
 		if err != nil {
 			return err
 		}
-		r, err := scanRequest(tx.QueryRowContext(ctx, "SELECT "+requestColumns+" FROM requests r WHERE r.company_id=$1 AND r.id=$2 FOR UPDATE", actor.CompanyID, id))
+		r, err := scanRequest(tx.QueryRowContext(ctx, "SELECT "+requestColumns+" FROM requests r WHERE r.company_id=$1 AND r.division_id=$2 AND r.id=$3 FOR UPDATE", actor.CompanyID, actor.DivisionID, id))
 		if err != nil {
 			return err
 		}
@@ -362,7 +369,7 @@ func (s *Store) Decide(ctx context.Context, actor Actor, id, stage, choice, reas
 		if r.State != pending {
 			return problem(409, "The request is no longer at this approval stage.")
 		}
-		makerOK, err := eligible(ctx, tx, r.CompanyID, r.MakerID, Maker)
+		makerOK, err := eligible(ctx, tx, r.CompanyID, r.DivisionID, r.MakerID, Maker)
 		if err != nil {
 			return err
 		}
@@ -375,7 +382,7 @@ func (s *Store) Decide(ctx context.Context, actor Actor, id, stage, choice, reas
 			if check.ActorID == actor.ID {
 				return ErrForbidden
 			}
-			checkerOK, err := eligible(ctx, tx, r.CompanyID, check.ActorID, Checker)
+			checkerOK, err := eligible(ctx, tx, r.CompanyID, r.DivisionID, check.ActorID, Checker)
 			if err != nil {
 				return err
 			}
@@ -403,7 +410,7 @@ func (s *Store) Decide(ctx context.Context, actor Actor, id, stage, choice, reas
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, r.CompanyID, r.ID, stage, actor.ID, choice, r.Digest, reason, next, now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE requests SET state=$3,reason=$4 WHERE company_id=$1 AND id=$2", r.CompanyID, r.ID, next, reason); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE requests SET state=$4,reason=$5 WHERE company_id=$1 AND division_id=$2 AND id=$3", r.CompanyID, r.DivisionID, r.ID, next, reason); err != nil {
 			return err
 		}
 		r.State = next
@@ -433,22 +440,23 @@ func (s *Store) Decide(ctx context.Context, actor Actor, id, stage, choice, reas
 func (s *Store) apply(ctx context.Context, tx *sql.Tx, actor Actor, r Request) error {
 	f := r.After
 	var query string
-	args := []any{r.CompanyID, r.AssetID}
+	args := []any{r.CompanyID, r.DivisionID, r.AssetID}
 	switch r.Operation {
 	case "create":
-		query = "INSERT INTO assets(company_id,id,tag,name,category,status,location,version) VALUES($1,$2,$3,$4,$5,$6,$7,1)"
+		query = "INSERT INTO assets(company_id,division_id,id,tag,name,category,status,location,version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1)"
 		args = append(args, f.Tag, f.Name, f.Category, f.Status, f.Location)
 	case "update":
-		query = "UPDATE assets SET tag=$3,name=$4,category=$5,status=$6,location=$7,version=version+1 WHERE company_id=$1 AND id=$2 AND version=$8 AND removed_at IS NULL"
+		query = "UPDATE assets SET tag=$4,name=$5,category=$6,status=$7,location=$8,version=version+1 WHERE company_id=$1 AND division_id=$2 AND id=$3 AND version=$9 AND removed_at IS NULL"
 		args = append(args, f.Tag, f.Name, f.Category, f.Status, f.Location, r.BaseVersion)
 	case "delete":
-		query = "UPDATE assets SET removed_at=$3,version=version+1 WHERE company_id=$1 AND id=$2 AND version=$4 AND removed_at IS NULL"
+		query = "UPDATE assets SET removed_at=$4,version=version+1 WHERE company_id=$1 AND division_id=$2 AND id=$3 AND version=$5 AND removed_at IS NULL"
 		args = append(args, s.now(), r.BaseVersion)
 	}
 	if err := one(tx.ExecContext(ctx, query, args...)); err != nil {
 		return err
 	}
 	e := event(actor, "asset", r.AssetID, "asset."+map[string]string{"create": "created", "update": "updated", "delete": "deleted"}[r.Operation])
+	e.DivisionID = r.DivisionID
 	e.RequestID, e.AssetID = r.ID, r.AssetID
 	e.Detail = map[string]any{"digest": r.Digest, "executor": "workflow", "version": r.BaseVersion + 1}
 	return s.audit(ctx, tx, e)

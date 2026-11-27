@@ -1,17 +1,13 @@
-package httpapp
+package controller
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"html/template"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,11 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"assetregister/internal/platform"
+	"assetregister/internal/model"
+	"assetregister/internal/view"
 )
-
-//go:embed templates/*.html static/*
-var files embed.FS
 
 type Config struct {
 	SecureCookie bool
@@ -33,57 +27,21 @@ type Config struct {
 }
 
 type App struct {
-	store     *platform.Store
-	mux       *http.ServeMux
-	templates *template.Template
-	log       *slog.Logger
-	config    Config
-	limits    loginLimits
+	store  *model.Store
+	mux    *http.ServeMux
+	screen *view.Renderer
+	log    *slog.Logger
+	config Config
+	limits loginLimits
 }
 
-type view struct {
-	Page, Title, Subtitle, Active string
-	Actor                         platform.Actor
-	CSRF, Error, Notice           string
-	Data                          any
-}
-
-func New(store *platform.Store, cfg Config, logger *slog.Logger) (http.Handler, error) {
-	t, err := template.New("shell").Funcs(template.FuncMap{
-		"short": func(s string) string {
-			if len(s) > 8 {
-				return s[:8]
-			}
-			return s
-		},
-		"stamp": func(t time.Time) string { return t.UTC().Format("02 Jan 2006 · 15:04 UTC") },
-		"date":  func(t time.Time) string { return t.UTC().Format("02 Jan 2006") },
-		"state": stateName,
-		"member": func(roles []string, role string) bool {
-			for _, r := range roles {
-				if r == role {
-					return true
-				}
-			}
-			return false
-		},
-		"json": func(value any) string { b, _ := json.MarshalIndent(value, "", "  "); return string(b) },
-		"title": func(s string) string {
-			if len(s) == 0 {
-				return ""
-			}
-			return strings.ToUpper(s[:1]) + s[1:]
-		},
-	}).ParseFS(files, "templates/*.html")
+func New(store *model.Store, cfg Config, logger *slog.Logger) (http.Handler, error) {
+	screen, err := view.New(logger)
 	if err != nil {
 		return nil, err
 	}
-	a := &App{store: store, config: cfg, log: logger, templates: t, mux: http.NewServeMux()}
-	assets, err := fs.Sub(files, "static")
-	if err != nil {
-		return nil, err
-	}
-	a.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
+	a := &App{store: store, config: cfg, log: logger, screen: screen, mux: http.NewServeMux()}
+	a.mux.Handle("GET /static/", view.Static())
 	a.routes()
 	origin := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +52,7 @@ func New(store *platform.Store, cfg Config, logger *slog.Logger) (http.Handler, 
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		if err := origin.Check(r); err != nil {
-			a.fail(w, r, platform.Actor{}, "", &platform.Problem{Status: 403, Message: "This request came from a different origin."})
+			a.fail(w, r, model.Actor{}, "", &model.Problem{Status: 403, Message: "This request came from a different origin."})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -103,35 +61,7 @@ func New(store *platform.Store, cfg Config, logger *slog.Logger) (http.Handler, 
 	}), nil
 }
 
-func stateName(state string) string {
-	switch state {
-	case platform.PendingChecker:
-		return "Awaiting checker"
-	case platform.PendingSigner:
-		return "Awaiting signer"
-	case platform.Applied:
-		return "Applied"
-	case platform.Rejected:
-		return "Rejected"
-	case platform.Invalidated:
-		return "Invalidated"
-	}
-	return state
-}
-
 func api(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/v1/") }
-
-func (a *App) render(w http.ResponseWriter, v view, status int) {
-	var out bytes.Buffer
-	if err := a.templates.ExecuteTemplate(&out, "shell", v); err != nil {
-		a.log.Error("render page", "page", v.Page, "error", err)
-		http.Error(w, "The page could not be displayed.", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(out.Bytes())
-}
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -139,7 +69,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func (a *App) success(w http.ResponseWriter, r *http.Request, v view, value any) {
+func (a *App) success(w http.ResponseWriter, r *http.Request, v view.Page, value any) {
 	if api(r) {
 		writeJSON(w, 200, value)
 		return
@@ -147,7 +77,7 @@ func (a *App) success(w http.ResponseWriter, r *http.Request, v view, value any)
 	if r.URL.Query().Get("saved") == "1" {
 		v.Notice = "Saved successfully."
 	}
-	a.render(w, v, 200)
+	a.screen.Render(w, v, 200)
 }
 
 func (a *App) changed(w http.ResponseWriter, r *http.Request, status int, value any, destination string) {
@@ -162,28 +92,28 @@ func (a *App) changed(w http.ResponseWriter, r *http.Request, status int, value 
 	http.Redirect(w, r, destination, http.StatusSeeOther)
 }
 
-func (a *App) fail(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string, err error) {
-	var issue *platform.Problem
+func (a *App) fail(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string, err error) {
+	var issue *model.Problem
 	if !errors.As(err, &issue) {
 		// Database errors can contain submitted values. Keep their raw text out of request logs.
 		a.log.Error("request failed", "method", r.Method, "route", r.Pattern, "error_type", errorType(err))
-		issue = &platform.Problem{Status: 500, Message: "The request could not be completed. Please try again."}
+		issue = &model.Problem{Status: 500, Message: "The request could not be completed. Please try again."}
 	}
 	if api(r) {
 		writeJSON(w, issue.Status, map[string]any{"status": issue.Status, "error": issue.Message})
 		return
 	}
 	switch {
-	case errors.Is(err, platform.ErrSignedOut):
+	case errors.Is(err, model.ErrSignedOut):
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
-	case errors.Is(err, platform.ErrReset):
+	case errors.Is(err, model.ErrReset):
 		http.Redirect(w, r, "/password", http.StatusSeeOther)
 	case r.URL.Path == "/login":
-		a.render(w, view{Page: "login", Title: "Sign in", Error: issue.Message}, issue.Status)
+		a.screen.Render(w, view.Page{Page: "login", Title: "Sign in", Error: issue.Message}, issue.Status)
 	case r.URL.Path == "/password":
-		a.render(w, view{Page: "password", Title: "Change password", Actor: actor, CSRF: csrf, Error: issue.Message}, issue.Status)
+		a.screen.Render(w, view.Page{Page: "password", Title: "Change password", Actor: actor, CSRF: csrf, Error: issue.Message}, issue.Status)
 	default:
-		a.render(w, view{Page: "error", Title: http.StatusText(issue.Status), Actor: actor, CSRF: csrf, Error: issue.Message}, issue.Status)
+		a.screen.Render(w, view.Page{Page: "error", Title: http.StatusText(issue.Status), Actor: actor, CSRF: csrf, Error: issue.Message}, issue.Status)
 	}
 }
 
@@ -219,16 +149,16 @@ func csrfFor(token string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-type endpoint func(http.ResponseWriter, *http.Request, platform.Actor, string) error
+type endpoint func(http.ResponseWriter, *http.Request, model.Actor, string) error
 
 func (a *App) route(pattern string, auth, reset bool, kind, action string, fn endpoint) {
 	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		var actor platform.Actor
+		var actor model.Actor
 		var csrf string
 		if auth {
 			cookie, err := r.Cookie(a.cookieName())
 			if err != nil {
-				a.fail(w, r, actor, "", platform.ErrSignedOut)
+				a.fail(w, r, actor, "", model.ErrSignedOut)
 				return
 			}
 			actor, err = a.store.Session(r.Context(), cookie.Value)
@@ -238,7 +168,7 @@ func (a *App) route(pattern string, auth, reset bool, kind, action string, fn en
 			}
 			csrf = csrfFor(cookie.Value)
 			if actor.ResetOnly && !reset {
-				a.fail(w, r, actor, csrf, platform.ErrReset)
+				a.fail(w, r, actor, csrf, model.ErrReset)
 				return
 			}
 		}
@@ -246,7 +176,7 @@ func (a *App) route(pattern string, auth, reset bool, kind, action string, fn en
 			r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 			if !api(r) {
 				if err := r.ParseForm(); err != nil {
-					a.fail(w, r, actor, csrf, &platform.Problem{Status: 400, Message: "The form could not be read."})
+					a.fail(w, r, actor, csrf, &model.Problem{Status: 400, Message: "The form could not be read."})
 					return
 				}
 			}
@@ -257,13 +187,13 @@ func (a *App) route(pattern string, auth, reset bool, kind, action string, fn en
 				}
 				if !hmac.Equal([]byte(value), []byte(csrf)) {
 					a.recordDenial(actor, kind, "", "security.csrf_denied")
-					a.fail(w, r, actor, csrf, &platform.Problem{Status: 403, Message: "Your form expired. Reload the page and try again."})
+					a.fail(w, r, actor, csrf, &model.Problem{Status: 403, Message: "Your form expired. Reload the page and try again."})
 					return
 				}
 			}
 		}
 		if err := fn(w, r, actor, csrf); err != nil {
-			var issue *platform.Problem
+			var issue *model.Problem
 			if action != "" && actor.ID != "" && errors.As(err, &issue) && (issue.Status == 403 || issue.Status == 404 || issue.Status == 409) {
 				a.recordDenial(actor, kind, r.PathValue("id"), action)
 			}
@@ -272,7 +202,7 @@ func (a *App) route(pattern string, auth, reset bool, kind, action string, fn en
 	})
 }
 
-func (a *App) recordDenial(actor platform.Actor, kind, id, action string) {
+func (a *App) recordDenial(actor model.Actor, kind, id, action string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	if err := a.store.Denial(ctx, actor, kind, id, action); err != nil {
@@ -289,7 +219,7 @@ func readJSON(r *http.Request, value any) error {
 			return nil
 		}
 	}
-	return &platform.Problem{Status: 400, Message: "Provide a valid JSON request body."}
+	return &model.Problem{Status: 400, Message: "Provide a valid JSON request body."}
 }
 
 type loginLimits struct {

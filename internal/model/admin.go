@@ -1,4 +1,4 @@
-package platform
+package model
 
 import (
 	"context"
@@ -7,20 +7,23 @@ import (
 )
 
 type User struct {
-	ID       string   `json:"id"`
-	Username string   `json:"username"`
-	Name     string   `json:"name"`
-	StaffRef string   `json:"staff_ref"`
-	Roles    []string `json:"roles"`
-	Deleted  bool     `json:"deleted"`
+	ID           string   `json:"id"`
+	Username     string   `json:"username"`
+	Name         string   `json:"name"`
+	StaffRef     string   `json:"staff_ref"`
+	Roles        []string `json:"roles"`
+	Deleted      bool     `json:"deleted"`
+	DivisionID   string   `json:"division_id"`
+	DivisionName string   `json:"division_name"`
 }
 
 type UserInput struct {
-	Username string   `json:"username"`
-	Name     string   `json:"name"`
-	StaffRef string   `json:"staff_ref"`
-	Roles    []string `json:"roles"`
-	Password string   `json:"password"`
+	Username   string   `json:"username"`
+	Name       string   `json:"name"`
+	StaffRef   string   `json:"staff_ref"`
+	Roles      []string `json:"roles"`
+	Password   string   `json:"password"`
+	DivisionID string   `json:"division_id"`
 }
 
 func userDetails(username, name string) (string, string, error) {
@@ -48,13 +51,16 @@ func (s *Store) Bootstrap(ctx context.Context, company, username, password strin
 	if err != nil {
 		return err
 	}
-	a := Actor{ID: randomID(), CompanyID: randomID()}
+	a := Actor{ID: randomID(), CompanyID: randomID(), DivisionID: randomID()}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO companies(id,name) VALUES($1,$2)", a.CompanyID, company); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,company_id,username,name,staff_ref,roles,verifier,password_changed)
-			VALUES($1,$2,$3,$4,'bootstrap-admin',$5,$6,$7)`, a.ID, a.CompanyID, username, name, Admin, verifier, s.now()); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO divisions(id,company_id,name,is_default) VALUES($1,$2,'General',true)", a.DivisionID, a.CompanyID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,company_id,username,name,staff_ref,roles,verifier,password_changed,division_id)
+			VALUES($1,$2,$3,$4,'bootstrap-admin',$5,$6,$7,$8)`, a.ID, a.CompanyID, username, name, Admin, verifier, s.now(), a.DivisionID); err != nil {
 			if unique(err) {
 				return problem(409, "That username is already assigned.")
 			}
@@ -69,25 +75,26 @@ func (s *Store) Bootstrap(ctx context.Context, company, username, password strin
 func scanUser(row scanRow) (User, error) {
 	var u User
 	var roles Role
-	err := row.Scan(&u.ID, &u.Username, &u.Name, &u.StaffRef, &roles, &u.Deleted)
+	err := row.Scan(&u.ID, &u.Username, &u.Name, &u.StaffRef, &roles, &u.Deleted, &u.DivisionID, &u.DivisionName)
 	u.Roles = roles.Names()
 	return u, missing(err)
 }
 
-const userColumns = "id,username,name,staff_ref,roles,deleted_at IS NOT NULL"
+const userSelect = `SELECT u.id,u.username,u.name,u.staff_ref,u.roles,u.deleted_at IS NOT NULL,u.division_id,d.name
+	FROM users u JOIN divisions d ON d.company_id=u.company_id AND d.id=u.division_id`
 
 func (s *Store) User(ctx context.Context, actor Actor, id string) (User, error) {
 	if !actor.Roles.Has(Admin) {
 		return User{}, ErrForbidden
 	}
-	return scanUser(s.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id))
+	return scanUser(s.db.QueryRowContext(ctx, userSelect+" WHERE u.company_id=$1 AND u.id=$2 AND u.deleted_at IS NULL", actor.CompanyID, id))
 }
 
 func (s *Store) Users(ctx context.Context, actor Actor, offset int) ([]User, error) {
 	if !actor.Roles.Has(Admin) {
 		return nil, ErrForbidden
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+userColumns+" FROM users WHERE company_id=$1 AND deleted_at IS NULL ORDER BY username LIMIT 50 OFFSET $2", actor.CompanyID, offset)
+	rows, err := s.db.QueryContext(ctx, userSelect+" WHERE u.company_id=$1 AND u.deleted_at IS NULL ORDER BY u.username LIMIT 50 OFFSET $2", actor.CompanyID, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -143,14 +150,20 @@ func (s *Store) CreateUser(ctx context.Context, actor Actor, in UserInput) (User
 		if err := passwordAllowed(in.Password, username, p); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,company_id,username,name,staff_ref,roles,verifier,password_changed)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, u.ID, actor.CompanyID, username, name, staff, roles, verifier, s.now()); err != nil {
+		d, err := companyDivision(ctx, tx, actor.CompanyID, in.DivisionID)
+		if err != nil {
+			return err
+		}
+		u.DivisionID, u.DivisionName = d.ID, d.Name
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,company_id,username,name,staff_ref,roles,verifier,password_changed,division_id)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, u.ID, actor.CompanyID, username, name, staff, roles, verifier, s.now(), d.ID); err != nil {
 			if unique(err) {
 				return problem(409, "The username or staff reference is already assigned.")
 			}
 			return err
 		}
 		e := event(actor, "user", u.ID, "user.created")
+		e.DivisionID = d.ID
 		e.Detail = map[string]any{"roles": u.Roles}
 		return s.audit(ctx, tx, e)
 	})
@@ -167,14 +180,17 @@ func (s *Store) UpdateUser(ctx context.Context, actor Actor, id string, in UserI
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE users SET username=$3,name=$4 WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id, username, name)
+		var divisionID string
+		err = tx.QueryRowContext(ctx, "UPDATE users SET username=$3,name=$4 WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL RETURNING division_id", actor.CompanyID, id, username, name).Scan(&divisionID)
 		if unique(err) {
 			return problem(409, "That username is already assigned.")
 		}
-		if err := one(result, err); err != nil {
-			return err
+		if err != nil {
+			return missing(err)
 		}
-		return s.audit(ctx, tx, event(actor, "user", id, "user.updated"))
+		e := event(actor, "user", id, "user.updated")
+		e.DivisionID = divisionID
+		return s.audit(ctx, tx, e)
 	})
 }
 
@@ -207,7 +223,8 @@ func (s *Store) updateAuthority(ctx context.Context, actor Actor, id string, rol
 			return err
 		}
 		var old Role
-		if err := tx.QueryRowContext(ctx, "SELECT roles FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE", actor.CompanyID, id).Scan(&old); err != nil {
+		var divisionID string
+		if err := tx.QueryRowContext(ctx, "SELECT roles,division_id FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE", actor.CompanyID, id).Scan(&old, &divisionID); err != nil {
 			return missing(err)
 		}
 		if actor.ID == id && !remove {
@@ -239,12 +256,13 @@ func (s *Store) updateAuthority(ctx context.Context, actor Actor, id string, rol
 			return err
 		}
 		e := event(actor, "user", id, action)
+		e.DivisionID = divisionID
 		e.Detail = map[string]any{"previous_roles": old.Names(), "roles": roles.Names()}
 		if err := s.audit(ctx, tx, e); err != nil {
 			return err
 		}
 		lost := old &^ roles
-		return s.invalidateAuthority(ctx, tx, actor, id, lost)
+		return s.invalidateAuthority(ctx, tx, actor, id, lost, "A participant no longer has the required authority.")
 	})
 }
 
@@ -276,8 +294,8 @@ func (s *Store) ResetUser(ctx context.Context, actor Actor, id, password string)
 		if err != nil {
 			return err
 		}
-		var username string
-		if err := tx.QueryRowContext(ctx, "SELECT username FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id).Scan(&username); err != nil {
+		var username, divisionID string
+		if err := tx.QueryRowContext(ctx, "SELECT username,division_id FROM users WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL", actor.CompanyID, id).Scan(&username, &divisionID); err != nil {
 			return missing(err)
 		}
 		if err := passwordAllowed(password, username, p); err != nil {
@@ -290,7 +308,9 @@ func (s *Store) ResetUser(ctx context.Context, actor Actor, id, password string)
 		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id=$1", id); err != nil {
 			return err
 		}
-		return s.audit(ctx, tx, event(actor, "user", id, "auth.recovery_issued"))
+		e := event(actor, "user", id, "auth.recovery_issued")
+		e.DivisionID = divisionID
+		return s.audit(ctx, tx, e)
 	})
 }
 

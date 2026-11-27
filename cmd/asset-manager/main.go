@@ -16,15 +16,15 @@ import (
 	"syscall"
 	"time"
 
-	"assetregister/internal/httpapp"
-	"assetregister/internal/platform"
+	"assetregister/internal/controller"
+	"assetregister/internal/model"
 	"golang.org/x/term"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(os.Args[1:], logger); err != nil {
-		var problem *platform.Problem
+		var problem *model.Problem
 		if errors.As(err, &problem) {
 			logger.Error(problem.Message)
 		} else {
@@ -37,19 +37,19 @@ func main() {
 
 func run(args []string, logger *slog.Logger) error {
 	if len(args) == 0 {
-		return &platform.Problem{Message: "Usage: asset-manager migrate | bootstrap | serve | retain-audit"}
+		return &model.Problem{Message: "Usage: asset-manager migrate | bootstrap | serve | retain-audit"}
 	}
 	dsn := os.Getenv("ASSET_DATABASE_URL")
 	if dsn == "" {
-		return &platform.Problem{Message: "Set ASSET_DATABASE_URL to a PostgreSQL connection string."}
+		return &model.Problem{Message: "Set ASSET_DATABASE_URL to a PostgreSQL connection string."}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	store, err := platform.Open(pingCtx, dsn)
+	store, err := model.Open(pingCtx, dsn)
 	cancel()
 	if err != nil {
-		return &platform.Problem{Message: "Could not connect to PostgreSQL. Check ASSET_DATABASE_URL and database availability."}
+		return &model.Problem{Message: "Could not connect to PostgreSQL. Check ASSET_DATABASE_URL and database availability."}
 	}
 	defer store.Close()
 	command := args[0]
@@ -89,15 +89,15 @@ func run(args []string, logger *slog.Logger) error {
 		}
 		host, _, err := net.SplitHostPort(*listen)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
-			return &platform.Problem{Message: "Choose an IPv4 or IPv6 loopback listen address."}
+			return &model.Problem{Message: "Choose an IPv4 or IPv6 loopback listen address."}
 		}
-		handler, err := httpapp.New(store, httpapp.Config{SecureCookie: !*local, TrustProxy: *proxy}, logger)
+		handler, err := controller.New(store, controller.Config{SecureCookie: !*local, TrustProxy: *proxy}, logger)
 		if err != nil {
 			return err
 		}
 		return serve(ctx, *listen, handler, logger)
 	default:
-		return &platform.Problem{Message: "Unknown command. Use migrate, bootstrap, serve or retain-audit."}
+		return &model.Problem{Message: "Unknown command. Use migrate, bootstrap, serve or retain-audit."}
 	}
 }
 

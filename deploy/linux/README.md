@@ -13,6 +13,8 @@ sudo bash install.sh
 
 This creates a dedicated asset_register database, applies the migrations, installs the application service, and enables the daily retention timer. The application listens on 127.0.0.1:8080. The installer tests the health endpoint before it reports success.
 
+When upgrading an existing installation for divisions, follow the backup, service stop and migration sequence in the [architecture guide](../../docs/divisions-and-mvc.md) if working from the source checkout. The upgraded application requires the division tables and grants before accepting traffic.
+
 ## Publish over HTTPS
 
 Use a Caddy release with support for the ACME profile option. For a bundle prepared for this VPS, use its Caddyfile. To configure another IP, replace 203.0.113.1 in Caddyfile.ip.example. Add the site block to the active Caddy configuration as a separate block or imported file. Confirm the IP site can use public ports 80 and 443 and that Caddy can reach the ACME service. Validate the combined configuration before reloading Caddy.

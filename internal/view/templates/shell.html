@@ -31,7 +31,7 @@
   <div class="workspace">
     <aside class="sidebar">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">▤</span><span>Asset Register</span></a>
-      <div class="company"><span class="company-mark" aria-hidden="true">▦</span><div><small>Company</small><strong>{{.Actor.CompanyName}}</strong></div></div>
+      <div class="company"><span class="company-mark" aria-hidden="true">▦</span><div><small>{{.Actor.CompanyName}}</small><strong>{{.Actor.DivisionName}}</strong></div></div>
       <nav aria-label="Main navigation">
         <div class="nav-label">Workspace</div>
         <a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}><span aria-hidden="true">◫</span>Dashboard</a>
@@ -42,6 +42,7 @@
         {{if .Actor.Roles.Has 8}}
         <a href="/requests" {{if eq .Active "requests"}}aria-current="page"{{end}}><span aria-hidden="true">☷</span>Request activity</a>
         <div class="nav-label admin-label">Administration</div>
+        <a href="/divisions" {{if eq .Active "divisions"}}aria-current="page"{{end}}><span aria-hidden="true">▦</span>Divisions</a>
         <a href="/users" {{if eq .Active "users"}}aria-current="page"{{end}}><span aria-hidden="true">♙</span>Users</a>
         <a href="/policy" {{if eq .Active "policy"}}aria-current="page"{{end}}><span aria-hidden="true">⚙</span>Security policies</a>
         <a href="/audit-events" {{if eq .Active "audit"}}aria-current="page"{{end}}><span aria-hidden="true">≡</span>Audit trail</a>
@@ -55,7 +56,7 @@
     </aside>
     <div class="main-area">
       <header class="topbar">
-        <span>{{.Actor.CompanyName}}<span class="top-divider" aria-hidden="true">/</span>{{.Title}}</span>
+        <span>{{.Actor.DivisionName}}<span class="top-divider" aria-hidden="true">/</span>{{.Title}}</span>
         <span class="top-roles">{{range .Actor.Roles.Names}}<span class="pill neutral">{{.}}</span>{{end}}</span>
       </header>
       <main id="main-content" class="main">
@@ -74,6 +75,7 @@
         {{else if eq .Page "users"}}{{template "users" .}}
         {{else if eq .Page "user"}}{{template "user" .}}
         {{else if eq .Page "new-user"}}{{template "new-user" .}}
+        {{else if eq .Page "divisions"}}{{template "divisions" .}}
         {{else if eq .Page "policy"}}{{template "policy" .}}
         {{else if eq .Page "audit"}}{{template "audit" .}}
         {{else}}{{template "error" .}}{{end}}

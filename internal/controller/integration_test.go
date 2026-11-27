@@ -1,4 +1,4 @@
-package httpapp
+package controller
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"assetregister/internal/platform"
+	"assetregister/internal/model"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -35,7 +35,12 @@ func TestLoginPage(t *testing.T) {
 	}
 }
 
-func testDatabase(t *testing.T) (*platform.Store, *sql.DB) {
+func testDatabase(t *testing.T) (*model.Store, *sql.DB) {
+	t.Helper()
+	return testDatabaseWithSetup(t, nil)
+}
+
+func testDatabaseWithSetup(t *testing.T, beforeMigration func(*sql.DB)) (*model.Store, *sql.DB) {
 	t.Helper()
 	dsn := os.Getenv("ASSET_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -66,7 +71,7 @@ func testDatabase(t *testing.T) (*platform.Store, *sql.DB) {
 	config.RuntimeParams["search_path"] = schema
 	name := stdlib.RegisterConnConfig(config)
 	t.Cleanup(func() { stdlib.UnregisterConnConfig(name) })
-	store, err := platform.Open(ctx, name)
+	store, err := model.Open(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +81,9 @@ func testDatabase(t *testing.T) (*platform.Store, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	if beforeMigration != nil {
+		beforeMigration(db)
+	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +179,11 @@ func TestApprovalLifecycle(t *testing.T) {
 	admin.activate(t, "administrator")
 	outsider := &testClient{handler: handler}
 	outsider.activate(t, "other-admin")
-	provision := func(name string, roles ...string) (*testClient, platform.User) {
+	provision := func(name string, roles ...string) (*testClient, model.User) {
 		t.Helper()
-		rec := admin.send("POST", "/api/v1/users", platform.UserInput{Username: name, Name: name, StaffRef: "staff-" + name, Roles: roles, Password: fixtureTemporary}, true)
+		rec := admin.send("POST", "/api/v1/users", model.UserInput{Username: name, Name: name, StaffRef: "staff-" + name, Roles: roles, Password: fixtureTemporary}, true)
 		expect(t, rec, 201)
-		user := decode[platform.User](t, rec)
+		user := decode[model.User](t, rec)
 		c := &testClient{handler: handler}
 		c.activate(t, name)
 		return c, user
@@ -210,7 +218,7 @@ func TestApprovalLifecycle(t *testing.T) {
 				t.Errorf("%s: menu %s visibility should be %t", tc.name, label, visible)
 			}
 		}
-		for state, allowed := range map[string]bool{platform.PendingChecker: tc.checker, platform.PendingSigner: tc.signer} {
+		for state, allowed := range map[string]bool{model.PendingChecker: tc.checker, model.PendingSigner: tc.signer} {
 			status := 403
 			if allowed {
 				status = 200
@@ -221,7 +229,7 @@ func TestApprovalLifecycle(t *testing.T) {
 		if !tc.maker {
 			for _, operation := range []string{"create", "update", "delete"} {
 				expect(t, tc.client.send("GET", "/requests/new?operation="+operation, nil, true), 403)
-				expect(t, tc.client.send("POST", "/api/v1/requests", platform.Submission{Operation: operation}, true), 403)
+				expect(t, tc.client.send("POST", "/api/v1/requests", model.Submission{Operation: operation}, true), 403)
 				form := url.Values{"operation": {operation}, "csrf": {tc.client.csrf}}
 				req := httptest.NewRequest("POST", "/requests", strings.NewReader(form.Encode()))
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -232,30 +240,30 @@ func TestApprovalLifecycle(t *testing.T) {
 			}
 		}
 	}
-	submit := func(in platform.Submission) platform.Request {
+	submit := func(in model.Submission) model.Request {
 		t.Helper()
 		rec := maker.send("POST", "/api/v1/requests", in, true)
 		expect(t, rec, 201)
-		return decode[platform.Request](t, rec)
+		return decode[model.Request](t, rec)
 	}
 	approval := map[string]string{"decision": "approve"}
-	fields := platform.Fields{Tag: "IT-110", Name: "Docking station", Category: "IT equipment", Status: "In use", Location: "Jakarta"}
-	request := submit(platform.Submission{Operation: "create", Fields: fields})
+	fields := model.Fields{Tag: "IT-110", Name: "Docking station", Category: "IT equipment", Status: "In use", Location: "Jakarta"}
+	request := submit(model.Submission{Operation: "create", Fields: fields})
 	path := "/api/v1/requests/" + request.ID
 	expect(t, outsider.send("GET", path, nil, true), 404)
 	expect(t, otherMaker.send("GET", path, nil, true), 404)
 	expect(t, signer.send("GET", path, nil, true), 404)
 	expect(t, otherMaker.send("POST", path+"/checker-decision", approval, true), 403)
 	expect(t, otherMaker.send("POST", path+"/signer-decision", approval, true), 403)
-	own := decode[[]platform.ListedRequest](t, maker.send("GET", "/api/v1/requests?mine=1&state=pending_checker", nil, true))
+	own := decode[[]model.ListedRequest](t, maker.send("GET", "/api/v1/requests?mine=1&state=pending_checker", nil, true))
 	if len(own) != 1 || own[0].ID != request.ID || own[0].CanCheck {
 		t.Fatalf("own proposal history has wrong visibility or eligibility: %+v", own)
 	}
-	ownQueue := decode[[]platform.ListedRequest](t, maker.send("GET", "/api/v1/requests?state=pending_checker", nil, true))
+	ownQueue := decode[[]model.ListedRequest](t, maker.send("GET", "/api/v1/requests?state=pending_checker", nil, true))
 	if len(ownQueue) != 0 {
 		t.Fatalf("Maker saw their own proposal in the Checker queue: %+v", ownQueue)
 	}
-	otherDashboard := decode[platform.Dashboard](t, otherMaker.send("GET", "/api/v1/dashboard", nil, true))
+	otherDashboard := decode[model.Dashboard](t, otherMaker.send("GET", "/api/v1/dashboard", nil, true))
 	if otherDashboard.Checker != 0 {
 		t.Fatalf("maker saw a request that cannot be opened: %+v", otherDashboard)
 	}
@@ -264,17 +272,17 @@ func TestApprovalLifecycle(t *testing.T) {
 	expect(t, checker.send("POST", path+"/checker-decision", approval, false), 403)
 	expect(t, checker.send("POST", path+"/checker-decision", approval, true), 200)
 	expect(t, checkerOnly.send("GET", path, nil, true), 404)
-	queue := decode[[]platform.ListedRequest](t, signer.send("GET", "/api/v1/requests?state=pending_signer", nil, true))
+	queue := decode[[]model.ListedRequest](t, signer.send("GET", "/api/v1/requests?state=pending_signer", nil, true))
 	if len(queue) != 1 || !queue[0].CanSign {
 		t.Fatalf("signer queue did not identify actionable request: %+v", queue)
 	}
-	checkedBySelf := decode[[]platform.ListedRequest](t, checker.send("GET", "/api/v1/requests?state=pending_signer", nil, true))
+	checkedBySelf := decode[[]model.ListedRequest](t, checker.send("GET", "/api/v1/requests?state=pending_signer", nil, true))
 	if len(checkedBySelf) != 0 {
 		t.Fatalf("a reviewer found their own Checker decision in the Signer queue: %+v", checkedBySelf)
 	}
 	expect(t, checker.send("POST", path+"/signer-decision", approval, true), 403)
 	expect(t, maker.send("POST", path+"/signer-decision", approval, true), 403)
-	before := decode[platform.Dashboard](t, signer.send("GET", "/api/v1/dashboard", nil, true))
+	before := decode[model.Dashboard](t, signer.send("GET", "/api/v1/dashboard", nil, true))
 	if before.Total != 0 || before.Signer != 1 {
 		t.Fatalf("unexpected dashboard before signature: %+v", before)
 	}
@@ -284,8 +292,8 @@ func TestApprovalLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, signer.send("POST", path+"/signer-decision", approval, true), 500)
-	rolledBack := decode[platform.Review](t, signer.send("GET", path, nil, true))
-	if rolledBack.State != platform.PendingSigner || len(rolledBack.Decisions) != 1 || rolledBack.MakerName != "alice" || rolledBack.Decisions[0].ActorName != "brad" {
+	rolledBack := decode[model.Review](t, signer.send("GET", path, nil, true))
+	if rolledBack.State != model.PendingSigner || len(rolledBack.Decisions) != 1 || rolledBack.MakerName != "alice" || rolledBack.Decisions[0].ActorName != "brad" {
 		t.Fatalf("signature was not rolled back: %+v", rolledBack)
 	}
 	expect(t, maker.send("GET", "/api/v1/assets/"+request.AssetID, nil, true), 404)
@@ -304,7 +312,7 @@ func TestApprovalLifecycle(t *testing.T) {
 			t.Fatalf("concurrent retry returned HTTP %d", code)
 		}
 	}
-	after := decode[platform.Dashboard](t, admin.send("GET", "/api/v1/dashboard", nil, true))
+	after := decode[model.Dashboard](t, admin.send("GET", "/api/v1/dashboard", nil, true))
 	if after.Total != 1 || after.Signer != 0 || len(after.Categories) != 1 || after.Categories[0].Name != "IT equipment" {
 		t.Fatalf("unexpected dashboard after signature: %+v", after)
 	}
@@ -319,7 +327,7 @@ func TestApprovalLifecycle(t *testing.T) {
 			}
 		}
 	}
-	requestEvents := decode[[]platform.Event](t, admin.send("GET", "/api/v1/audit-events?request="+request.ID, nil, true))
+	requestEvents := decode[[]model.Event](t, admin.send("GET", "/api/v1/audit-events?request="+request.ID, nil, true))
 	var signed, created int
 	for _, e := range requestEvents {
 		switch e.Action {
@@ -337,32 +345,32 @@ func TestApprovalLifecycle(t *testing.T) {
 	}
 	expect(t, maker.send("GET", "/requests/new?operation=update&asset="+request.AssetID, nil, true), 200)
 	fields.Location = "Bandung"
-	first := submit(platform.Submission{Operation: "update", AssetID: request.AssetID, Fields: fields, Version: 1})
+	first := submit(model.Submission{Operation: "update", AssetID: request.AssetID, Fields: fields, Version: 1})
 	fields.Location = "Surabaya"
-	stale := submit(platform.Submission{Operation: "update", AssetID: request.AssetID, Fields: fields, Version: 1})
+	stale := submit(model.Submission{Operation: "update", AssetID: request.AssetID, Fields: fields, Version: 1})
 	for _, id := range []string{first.ID, stale.ID} {
 		expect(t, checker.send("POST", "/api/v1/requests/"+id+"/checker-decision", approval, true), 200)
 	}
 	expect(t, signer.send("POST", "/api/v1/requests/"+first.ID+"/signer-decision", approval, true), 200)
 	expect(t, signer.send("POST", "/api/v1/requests/"+stale.ID+"/signer-decision", approval, true), 409)
-	inventory := decode[platform.Asset](t, admin.send("GET", "/api/v1/assets/"+request.AssetID, nil, true))
+	inventory := decode[model.Asset](t, admin.send("GET", "/api/v1/assets/"+request.AssetID, nil, true))
 	if inventory.Version != 2 || inventory.Location != "Bandung" {
 		t.Fatalf("unexpected asset: %+v", inventory)
 	}
-	removal := submit(platform.Submission{Operation: "delete", AssetID: request.AssetID, Version: 2})
+	removal := submit(model.Submission{Operation: "delete", AssetID: request.AssetID, Version: 2})
 	expect(t, checker.send("POST", "/api/v1/requests/"+removal.ID+"/checker-decision", approval, true), 200)
 	expect(t, signer.send("POST", "/api/v1/requests/"+removal.ID+"/signer-decision", approval, true), 200)
 	expect(t, admin.send("GET", "/api/v1/assets/"+request.AssetID, nil, true), 404)
 
-	revoked := submit(platform.Submission{Operation: "create", Fields: fields})
+	revoked := submit(model.Submission{Operation: "create", Fields: fields})
 	expect(t, checker.send("POST", "/api/v1/requests/"+revoked.ID+"/checker-decision", approval, true), 200)
 	expect(t, admin.send("PUT", "/api/v1/users/"+checkerUser.ID+"/roles", map[string][]string{"roles": {"Signer"}}, true), 204)
 	expect(t, checker.send("GET", "/api/v1/dashboard", nil, true), 401)
 	expect(t, signer.send("GET", "/api/v1/requests/"+revoked.ID, nil, true), 404)
 	response := maker.send("GET", "/api/v1/requests/"+revoked.ID, nil, true)
 	expect(t, response, 200)
-	r := decode[platform.Review](t, response)
-	if r.State != platform.Invalidated {
+	r := decode[model.Review](t, response)
+	if r.State != model.Invalidated {
 		t.Fatalf("revocation left request in state %s", r.State)
 	}
 }
@@ -382,18 +390,18 @@ func TestAccountPolicyAndAuditRetention(t *testing.T) {
 	}
 	admin := &testClient{handler: handler}
 	admin.activate(t, "admin-first")
-	p := decode[platform.Policy](t, admin.send("GET", "/api/v1/policy", nil, true))
+	p := decode[model.Policy](t, admin.send("GET", "/api/v1/policy", nil, true))
 	if p.PasswordMonths != 3 {
 		t.Fatalf("default password age = %d", p.PasswordMonths)
 	}
 	p.LoginLimit, p.RetentionDays, p.Blocked = 2, 30, "This fixture password is deliberately blocked"
 	expect(t, admin.send("PUT", "/api/v1/policy", p, true), 204)
 	expect(t, admin.send("PUT", "/api/v1/policy", p, true), 409)
-	rec := admin.send("POST", "/api/v1/users", platform.UserInput{
+	rec := admin.send("POST", "/api/v1/users", model.UserInput{
 		Username: "employee", Name: "Employee", StaffRef: "staff-42", Roles: []string{"Maker"}, Password: fixtureTemporary,
 	}, true)
 	expect(t, rec, 201)
-	employee := decode[platform.User](t, rec)
+	employee := decode[model.User](t, rec)
 	user := &testClient{handler: handler}
 	user.login(t, "employee", fixtureTemporary, true)
 	again := &testClient{handler: handler}
@@ -448,7 +456,7 @@ func TestAccountPolicyAndAuditRetention(t *testing.T) {
 	if err != nil || old != 0 || recent != 1 || other != 1 {
 		t.Fatalf("unexpected audit retention counts %d/%d/%d: %v", old, recent, other, err)
 	}
-	events := decode[[]platform.Event](t, admin.send("GET", "/api/v1/audit-events?action=audit.purged", nil, true))
+	events := decode[[]model.Event](t, admin.send("GET", "/api/v1/audit-events?action=audit.purged", nil, true))
 	if len(events) != 1 || events[0].ActorID != "service:retention" || events[0].Detail["count"] != float64(1) {
 		t.Fatalf("unexpected purge record: %+v", events)
 	}

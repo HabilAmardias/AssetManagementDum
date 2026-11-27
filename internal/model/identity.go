@@ -1,4 +1,4 @@
-package platform
+package model
 
 import (
 	"bytes"
@@ -20,14 +20,16 @@ const sessionDuration = 12 * time.Hour
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
 
 type Actor struct {
-	ID          string   `json:"id"`
-	CompanyID   string   `json:"company_id"`
-	CompanyName string   `json:"company_name"`
-	Username    string   `json:"username"`
-	Name        string   `json:"name"`
-	Roles       Role     `json:"-"`
-	ResetOnly   bool     `json:"reset_only"`
-	TokenHash   [32]byte `json:"-"`
+	ID           string   `json:"id"`
+	CompanyID    string   `json:"company_id"`
+	CompanyName  string   `json:"company_name"`
+	DivisionID   string   `json:"division_id"`
+	DivisionName string   `json:"division_name"`
+	Username     string   `json:"username"`
+	Name         string   `json:"name"`
+	Roles        Role     `json:"-"`
+	ResetOnly    bool     `json:"reset_only"`
+	TokenHash    [32]byte `json:"-"`
 }
 
 type Policy struct {
@@ -147,8 +149,8 @@ func (s *Store) Login(ctx context.Context, username, password string) (Login, er
 		var locked sql.NullTime
 		var changed time.Time
 		var current []byte
-		err := tx.QueryRowContext(ctx, `SELECT deleted_at IS NULL,force_change,temporary_used,failures,lock_until,password_changed,verifier
-			FROM users WHERE id=$1 FOR UPDATE`, actor.ID).Scan(&active, &force, &consumed, &failures, &locked, &changed, &current)
+		err := tx.QueryRowContext(ctx, `SELECT deleted_at IS NULL,force_change,temporary_used,failures,lock_until,password_changed,verifier,division_id
+			FROM users WHERE id=$1 FOR UPDATE`, actor.ID).Scan(&active, &force, &consumed, &failures, &locked, &changed, &current, &actor.DivisionID)
 		if err != nil {
 			return err
 		}
@@ -218,10 +220,11 @@ func (s *Store) session(ctx context.Context, db rowSource, hash [32]byte) (Actor
 	var changed time.Time
 	var months int
 	now := s.now()
-	err := db.QueryRowContext(ctx, `SELECT u.id,u.company_id,c.name,u.username,u.name,u.roles,u.force_change,u.password_changed,c.password_months
+	err := db.QueryRowContext(ctx, `SELECT u.id,u.company_id,c.name,u.username,u.name,u.roles,u.force_change,u.password_changed,c.password_months,u.division_id,d.name
 		FROM sessions s JOIN users u ON u.id=s.user_id JOIN companies c ON c.id=u.company_id
+		JOIN divisions d ON d.company_id=u.company_id AND d.id=u.division_id
 		WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.deleted_at IS NULL`, hash[:], now).
-		Scan(&a.ID, &a.CompanyID, &a.CompanyName, &a.Username, &a.Name, &a.Roles, &change, &changed, &months)
+		Scan(&a.ID, &a.CompanyID, &a.CompanyName, &a.Username, &a.Name, &a.Roles, &change, &changed, &months, &a.DivisionID, &a.DivisionName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Actor{}, ErrSignedOut
 	}
@@ -238,7 +241,7 @@ func (s *Store) authorize(ctx context.Context, tx *sql.Tx, actor Actor, needed R
 	if err != nil {
 		return Actor{}, err
 	}
-	if company != current.CompanyID || actor.ID != current.ID || !current.Roles.Has(needed) {
+	if company != current.CompanyID || actor.ID != current.ID || actor.DivisionID != current.DivisionID || !current.Roles.Has(needed) {
 		return Actor{}, ErrForbidden
 	}
 	if current.ResetOnly && !allowReset {

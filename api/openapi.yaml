@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Asset Register API
-  version: 1.0.0
-  description: Company-scoped inventory, account management and independent approval stages.
+  version: 1.1.0
+  description: Division-scoped inventory and approvals under company-level administration.
 servers:
   - url: /api/v1
 security:
@@ -38,7 +38,7 @@ paths:
     get:
       summary: Read the current user, roles and CSRF token
       responses:
-        '200': {description: Current session metadata}
+        '200': {description: Current session metadata. The user object includes division_id and division_name.}
         default: {$ref: '#/components/responses/Error'}
     delete:
       summary: Sign out
@@ -68,13 +68,15 @@ paths:
       summary: Read approved asset counts and pending request counts
       responses:
         '200':
-          description: Company totals and asset counts by category and status
+          description: Division totals and asset counts by category and status
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   total: {type: integer}
+                  division_id: {type: string}
+                  division_name: {type: string}
                   awaiting_checker: {type: integer}
                   awaiting_signer: {type: integer}
                   categories: {type: array, items: {$ref: '#/components/schemas/Count'}}
@@ -82,7 +84,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /assets:
     get:
-      summary: List approved assets in the current company
+      summary: List approved assets in the caller’s division
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {name: q, in: query, schema: {type: string}}
@@ -98,7 +100,7 @@ paths:
   /assets/{id}:
     parameters: [{$ref: '#/components/parameters/ID'}]
     get:
-      summary: Read one approved asset
+      summary: Read one approved asset in the caller’s division
       responses:
         '200':
           description: Asset
@@ -109,7 +111,7 @@ paths:
   /requests:
     get:
       summary: List visible proposals or open an assigned review queue
-      description: The pending_checker and pending_signer filters require the matching role for a review queue. Set mine=1 to filter your own proposal history by state.
+      description: Only proposals in the caller’s division are visible. The pending_checker and pending_signer filters require the matching role. Set mine=1 to filter your own proposal history in that division.
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {name: state, in: query, schema: {$ref: '#/components/schemas/RequestState'}}
@@ -127,7 +129,7 @@ paths:
                     - {$ref: '#/components/schemas/Eligibility'}
         default: {$ref: '#/components/responses/Error'}
     post:
-      summary: Submit an asset change as a Maker
+      summary: Submit an asset change in the Maker’s division
       security: [{session: [], csrf: []}]
       requestBody:
         required: true
@@ -205,6 +207,7 @@ paths:
                 username: {type: string}
                 name: {type: string}
                 staff_ref: {type: string}
+                division_id: {type: string, description: Company division ID. Omission uses the default division.}
                 roles: {$ref: '#/components/schemas/Roles'}
                 password: {type: string, format: password}
       responses:
@@ -273,6 +276,49 @@ paths:
       responses:
         '204': {description: Recovery issued and prior sessions revoked}
         default: {$ref: '#/components/responses/Error'}
+  /users/{id}/division:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      summary: Change the user’s division as a company Admin
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [division_id]
+              properties:
+                division_id: {type: string}
+      responses:
+        '204': {description: Division assigned. A move revokes sessions and invalidates open Maker or Checker work.}
+        default: {$ref: '#/components/responses/Error'}
+  /divisions:
+    get:
+      summary: List divisions as a company Admin
+      responses:
+        '200':
+          description: Company divisions
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Division'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create a company division
+      security: [{session: [], csrf: []}]
+      requestBody: {$ref: '#/components/requestBodies/DivisionName'}
+      responses:
+        '201': {$ref: '#/components/responses/Division'}
+        default: {$ref: '#/components/responses/Error'}
+  /divisions/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      summary: Rename a company division
+      security: [{session: [], csrf: []}]
+      requestBody: {$ref: '#/components/requestBodies/DivisionName'}
+      responses:
+        '200': {$ref: '#/components/responses/Division'}
+        default: {$ref: '#/components/responses/Error'}
   /policy:
     get:
       summary: Read the company policy and current version
@@ -302,6 +348,7 @@ paths:
         - {name: action, in: query, schema: {type: string}}
         - {name: resource, in: query, schema: {type: string}}
         - {name: request, in: query, schema: {type: string}}
+        - {name: division, in: query, schema: {type: string}, description: Filter by division ID}
         - {name: from, in: query, schema: {type: string}, description: Inclusive UTC date or RFC 3339 timestamp}
         - {name: to, in: query, schema: {type: string}, description: Inclusive UTC date or exclusive RFC 3339 timestamp}
         - {name: before, in: query, schema: {type: integer}, description: Return events with IDs less than this cursor}
@@ -327,6 +374,15 @@ components:
     ID: {name: id, in: path, required: true, schema: {type: string}}
     Page: {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
   requestBodies:
+    DivisionName:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string, minLength: 1, maxLength: 100}
     Decision:
       required: true
       content:
@@ -338,6 +394,11 @@ components:
               decision: {type: string, enum: [approve, reject]}
               reason: {type: string, description: Required for rejection}
   responses:
+    Division:
+      description: Saved division
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Division'}
     Decision:
       description: Recorded decision and resulting stage
       content:
@@ -376,12 +437,20 @@ components:
         - type: object
           properties:
             id: {type: string}
+            division_id: {type: string}
             version: {type: integer}
+    Division:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        is_default: {type: boolean}
     Request:
       type: object
       properties:
         id: {type: string}
         company_id: {type: string}
+        division_id: {type: string}
         asset_id: {type: string}
         maker_id: {type: string}
         operation: {$ref: '#/components/schemas/Operation'}
@@ -424,6 +493,8 @@ components:
       properties:
         id: {type: integer}
         company_id: {type: string}
+        division_id: {type: string}
+        division_name: {type: string}
         actor_id: {type: string}
         action: {type: string}
         outcome: {type: string}

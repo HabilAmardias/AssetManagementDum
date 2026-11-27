@@ -38,7 +38,7 @@
 
 {{define "proposal"}}
   <section class="panel form-panel">
-    <div class="panel-header"><h2>{{if eq .Data.Operation "delete"}}Review removal{{else}}Asset details{{end}}</h2></div>
+      <div class="panel-header"><h2>{{if eq .Data.Operation "delete"}}Review removal{{else}}Asset details{{end}}</h2><span class="pill neutral">{{.Actor.DivisionName}}</span></div>
     <form class="panel-content form-stack" method="post" action="/requests">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="operation" value="{{.Data.Operation}}">

@@ -1,4 +1,4 @@
-package httpapp
+package controller
 
 import (
 	"errors"
@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"assetregister/internal/platform"
+	"assetregister/internal/model"
+	"assetregister/internal/view"
 )
 
 func (a *App) routes() {
@@ -46,10 +47,14 @@ func (a *App) routes() {
 	a.route("POST /users/{id}/details", true, false, "user", "user.update_denied", a.updateUser)
 	a.route("PUT /api/v1/users/{id}", true, false, "user", "user.update_denied", a.updateUser)
 	a.writePair("PUT", "/users/{id}/roles", "user", "user.roles_denied", a.roles)
+	a.writePair("PUT", "/users/{id}/division", "user", "user.division_denied", a.moveUser)
 	a.writePair("POST", "/users/{id}/recovery", "user", "auth.recovery_denied", a.recovery)
 	a.route("POST /users/{id}/delete", true, false, "user", "user.delete_denied", a.deleteUser)
 	a.route("DELETE /api/v1/users/{id}", true, false, "user", "user.delete_denied", a.deleteUser)
 	a.readPair("/policy", a.policy)
+	a.readPair("/divisions", a.divisions)
+	a.writePair("POST", "/divisions", "division", "division.create_denied", a.saveDivision)
+	a.writePair("PUT", "/divisions/{id}", "division", "division.update_denied", a.saveDivision)
 	a.writePair("PUT", "/policy", "company", "policy.update_denied", a.setPolicy)
 	a.readPair("/audit-events", a.audit)
 }
@@ -64,7 +69,7 @@ func (a *App) writePair(method, path, kind, action string, fn endpoint) {
 	a.route(method+" /api/v1"+path, true, false, kind, action, fn)
 }
 
-func (a *App) loginPage(w http.ResponseWriter, r *http.Request, _ platform.Actor, _ string) error {
+func (a *App) loginPage(w http.ResponseWriter, r *http.Request, _ model.Actor, _ string) error {
 	if cookie, err := r.Cookie(a.cookieName()); err == nil {
 		if session, err := a.store.Session(r.Context(), cookie.Value); err == nil {
 			destination := "/"
@@ -75,18 +80,18 @@ func (a *App) loginPage(w http.ResponseWriter, r *http.Request, _ platform.Actor
 			return nil
 		}
 	}
-	v := view{Page: "login", Title: "Sign in"}
+	v := view.Page{Page: "login", Title: "Sign in"}
 	if r.URL.Query().Get("changed") == "1" {
 		v.Notice = "Password updated. Sign in with your new password."
 	}
-	a.render(w, v, 200)
+	a.screen.Render(w, v, 200)
 	return nil
 }
 
-func (a *App) login(w http.ResponseWriter, r *http.Request, _ platform.Actor, _ string) error {
+func (a *App) login(w http.ResponseWriter, r *http.Request, _ model.Actor, _ string) error {
 	if !a.limits.allow(a.source(r), time.Now()) {
 		w.Header().Set("Retry-After", "60")
-		return &platform.Problem{Status: 429, Message: "Too many sign-in attempts. Try again in a minute."}
+		return &model.Problem{Status: 429, Message: "Too many sign-in attempts. Try again in a minute."}
 	}
 	in := struct {
 		Username string `json:"username"`
@@ -101,7 +106,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ platform.Actor, _ 
 	}
 	login, err := a.store.Login(r.Context(), in.Username, in.Password)
 	if err != nil {
-		if errors.Is(err, platform.ErrLogin) {
+		if errors.Is(err, model.ErrLogin) {
 			a.log.Warn("sign-in rejected", "actor_id", "anonymous")
 		}
 		return err
@@ -115,12 +120,12 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ platform.Actor, _ 
 	return nil
 }
 
-func (a *App) current(w http.ResponseWriter, _ *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) current(w http.ResponseWriter, _ *http.Request, actor model.Actor, csrf string) error {
 	writeJSON(w, 200, map[string]any{"user": actor, "roles": actor.Roles.Names(), "csrf_token": csrf})
 	return nil
 }
 
-func (a *App) logout(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+func (a *App) logout(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 	if err := a.store.Logout(r.Context(), actor); err != nil {
 		return err
 	}
@@ -129,12 +134,12 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request, actor platform.Acto
 	return nil
 }
 
-func (a *App) passwordPage(w http.ResponseWriter, _ *http.Request, actor platform.Actor, csrf string) error {
-	a.render(w, view{Page: "password", Title: "Change password", Actor: actor, CSRF: csrf}, 200)
+func (a *App) passwordPage(w http.ResponseWriter, _ *http.Request, actor model.Actor, csrf string) error {
+	a.screen.Render(w, view.Page{Page: "password", Title: "Change password", Actor: actor, CSRF: csrf}, 200)
 	return nil
 }
 
-func (a *App) password(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) password(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	in := struct {
 		Current string `json:"current_password"`
 		New     string `json:"new_password"`
@@ -146,7 +151,7 @@ func (a *App) password(w http.ResponseWriter, r *http.Request, actor platform.Ac
 	} else {
 		in.Current, in.New = r.PostForm.Get("current_password"), r.PostForm.Get("new_password")
 		if in.New != r.PostForm.Get("confirm") {
-			return &platform.Problem{Status: 400, Message: "The new passwords do not match."}
+			return &model.Problem{Status: 400, Message: "The new passwords do not match."}
 		}
 	}
 	if err := a.store.ChangePassword(r.Context(), actor, in.Current, in.New); err != nil {
@@ -157,7 +162,7 @@ func (a *App) password(w http.ResponseWriter, r *http.Request, actor platform.Ac
 	return nil
 }
 
-func (a *App) dashboard(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) dashboard(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	d, err := a.store.Dashboard(r.Context(), actor)
 	if err != nil {
 		return err
@@ -170,66 +175,66 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, actor platform.A
 	if err != nil {
 		return err
 	}
-	model := struct {
-		Summary platform.Dashboard
-		Recent  []platform.ListedRequest
+	pageData := struct {
+		Summary model.Dashboard
+		Recent  []model.ListedRequest
 	}{d, requests[:min(len(requests), 5)]}
-	a.success(w, r, view{Page: "dashboard", Title: "Dashboard", Subtitle: "A snapshot of your company’s asset inventory and approvals.", Active: "dashboard", Actor: actor, CSRF: csrf, Data: model}, d)
+	a.success(w, r, view.Page{Page: "dashboard", Title: "Dashboard", Subtitle: "A snapshot of your division’s asset inventory and approvals.", Active: "dashboard", Actor: actor, CSRF: csrf, Data: pageData}, d)
 	return nil
 }
 
-func (a *App) assets(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) assets(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	q := r.URL.Query()
-	f := platform.AssetFilter{Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), Offset: offset(q)}
+	f := model.AssetFilter{Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), Offset: offset(q)}
 	records, err := a.store.Assets(r.Context(), actor, f)
 	if err != nil {
 		return err
 	}
-	model := struct {
-		Items    []platform.Asset
-		Filter   platform.AssetFilter
+	pageData := struct {
+		Items    []model.Asset
+		Filter   model.AssetFilter
 		Statuses []string
 		Next     string
-	}{records, f, platform.Statuses, nextPage(r, len(records))}
-	a.success(w, r, view{Page: "assets", Title: "Asset register", Subtitle: "Browse the approved records in your company inventory.", Active: "assets", Actor: actor, CSRF: csrf, Data: model}, records)
+	}{records, f, model.Statuses, nextPage(r, len(records))}
+	a.success(w, r, view.Page{Page: "assets", Title: "Asset register", Subtitle: "Browse approved asset records in your division.", Active: "assets", Actor: actor, CSRF: csrf, Data: pageData}, records)
 	return nil
 }
 
-func (a *App) asset(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) asset(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	record, err := a.store.Asset(r.Context(), actor, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	a.success(w, r, view{Page: "asset", Title: record.Name, Subtitle: record.Tag, Active: "assets", Actor: actor, CSRF: csrf, Data: record}, record)
+	a.success(w, r, view.Page{Page: "asset", Title: record.Name, Subtitle: record.Tag, Active: "assets", Actor: actor, CSRF: csrf, Data: record}, record)
 	return nil
 }
 
-func (a *App) requests(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) requests(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	q := r.URL.Query()
 	state, own := q.Get("state"), q.Get("mine") == "1"
 	items, err := a.store.Requests(r.Context(), actor, state, own, offset(q))
 	if err != nil {
 		return err
 	}
-	model := struct {
-		Items []platform.ListedRequest
+	pageData := struct {
+		Items []model.ListedRequest
 		Own   bool
 		Next  string
 	}{items, own, nextPage(r, len(items))}
 	title, subtitle, active := "Request activity", "Follow proposed asset changes you can access.", "requests"
 	switch {
-	case own || actor.Roles == platform.Maker:
+	case own || actor.Roles == model.Maker:
 		title, subtitle, active = "My proposals", "Track the status of the requests you submitted.", "my-proposals"
-	case state == platform.PendingChecker:
+	case state == model.PendingChecker:
 		title, subtitle, active = "Checker queue", "Review proposals awaiting your Checker decision.", "checker-queue"
-	case state == platform.PendingSigner:
+	case state == model.PendingSigner:
 		title, subtitle, active = "Signer queue", "Review checked proposals awaiting your Signer decision.", "signer-queue"
 	}
-	a.success(w, r, view{Page: "requests", Title: title, Subtitle: subtitle, Active: active, Actor: actor, CSRF: csrf, Data: model}, items)
+	a.success(w, r, view.Page{Page: "requests", Title: title, Subtitle: subtitle, Active: active, Actor: actor, CSRF: csrf, Data: pageData}, items)
 	return nil
 }
 
-func (a *App) review(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) review(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	review, err := a.store.Review(r.Context(), actor, r.PathValue("id"))
 	if err != nil {
 		return err
@@ -243,16 +248,16 @@ func (a *App) review(w http.ResponseWriter, r *http.Request, actor platform.Acto
 	case review.MakerID == actor.ID:
 		active = "my-proposals"
 	}
-	a.success(w, r, view{Page: "review", Title: "View proposal", Subtitle: "Compare the recorded values with the proposal.", Active: active, Actor: actor, CSRF: csrf, Data: review}, review)
+	a.success(w, r, view.Page{Page: "review", Title: "View proposal", Subtitle: "Compare the recorded values with the proposal.", Active: active, Actor: actor, CSRF: csrf, Data: review}, review)
 	return nil
 }
 
-func (a *App) proposalForm(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
-	if !actor.Roles.Has(platform.Maker) {
-		return platform.ErrForbidden
+func (a *App) proposalForm(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
+	if !actor.Roles.Has(model.Maker) {
+		return model.ErrForbidden
 	}
 	op := r.URL.Query().Get("operation")
-	fields := platform.Asset{Fields: platform.Fields{Status: "In use"}}
+	fields := model.Asset{Fields: model.Fields{Status: "In use"}}
 	switch op {
 	case "", "create":
 		op = "create"
@@ -263,26 +268,26 @@ func (a *App) proposalForm(w http.ResponseWriter, r *http.Request, actor platfor
 		}
 		fields = record
 	default:
-		return platform.ErrMissing
+		return model.ErrMissing
 	}
-	model := struct {
+	pageData := struct {
 		Operation string
-		Asset     platform.Asset
+		Asset     model.Asset
 		Statuses  []string
-	}{op, fields, platform.Statuses}
-	a.success(w, r, view{Page: "proposal", Title: strings.ToUpper(op[:1]) + op[1:] + " proposal", Subtitle: "A Checker and Signer must approve this change before it is applied.", Active: "requests", Actor: actor, CSRF: csrf, Data: model}, nil)
+	}{op, fields, model.Statuses}
+	a.success(w, r, view.Page{Page: "proposal", Title: strings.ToUpper(op[:1]) + op[1:] + " proposal", Subtitle: "A Checker and Signer must approve this change before it is applied.", Active: "requests", Actor: actor, CSRF: csrf, Data: pageData}, nil)
 	return nil
 }
 
-func (a *App) submit(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
-	var in platform.Submission
+func (a *App) submit(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
+	var in model.Submission
 	if api(r) {
 		if err := readJSON(r, &in); err != nil {
 			return err
 		}
 	} else {
 		f := r.PostForm
-		in = platform.Submission{Operation: f.Get("operation"), AssetID: f.Get("asset_id"), Version: intValue(f.Get("version")), Fields: platform.Fields{
+		in = model.Submission{Operation: f.Get("operation"), AssetID: f.Get("asset_id"), Version: intValue(f.Get("version")), Fields: model.Fields{
 			Tag: f.Get("tag"), Name: f.Get("name"), Category: f.Get("category"), Status: f.Get("status"), Location: f.Get("location")}}
 	}
 	req, err := a.store.Submit(r.Context(), actor, in)
@@ -297,7 +302,7 @@ func (a *App) submit(w http.ResponseWriter, r *http.Request, actor platform.Acto
 }
 
 func (a *App) decide(stage string) endpoint {
-	return func(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+	return func(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 		in := struct {
 			Choice string `json:"decision"`
 			Reason string `json:"reason"`
@@ -318,51 +323,65 @@ func (a *App) decide(stage string) endpoint {
 	}
 }
 
-func (a *App) users(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) users(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	items, err := a.store.Users(r.Context(), actor, offset(r.URL.Query()))
 	if err != nil {
 		return err
 	}
-	model := struct {
-		Items []platform.User
+	pageData := struct {
+		Items []model.User
 		Next  string
 	}{items, nextPage(r, len(items))}
-	a.success(w, r, view{Page: "users", Title: "User management", Subtitle: "Provision accounts and manage who can take each approval stage.", Active: "users", Actor: actor, CSRF: csrf, Data: model}, items)
+	a.success(w, r, view.Page{Page: "users", Title: "User management", Subtitle: "Provision accounts and manage who can take each approval stage.", Active: "users", Actor: actor, CSRF: csrf, Data: pageData}, items)
 	return nil
 }
 
-func (a *App) user(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) user(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	u, err := a.store.User(r.Context(), actor, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	model := struct {
-		User  platform.User
-		Roles []string
-	}{u, platform.RoleNames}
-	a.success(w, r, view{Page: "user", Title: u.Name, Subtitle: "@" + u.Username + " · User settings", Active: "users", Actor: actor, CSRF: csrf, Data: model}, u)
-	return nil
-}
-
-func (a *App) userForm(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
-	if !actor.Roles.Has(platform.Admin) {
-		return platform.ErrForbidden
+	if api(r) {
+		writeJSON(w, 200, u)
+		return nil
 	}
-	a.success(w, r, view{Page: "new-user", Title: "Create user", Subtitle: "Verify the staff identity before provisioning the account.", Active: "users", Actor: actor, CSRF: csrf, Data: platform.RoleNames}, nil)
+	divisions, err := a.store.Divisions(r.Context(), actor)
+	if err != nil {
+		return err
+	}
+	pageData := struct {
+		User      model.User
+		Roles     []string
+		Divisions []model.Division
+	}{u, model.RoleNames, divisions}
+	a.success(w, r, view.Page{Page: "user", Title: u.Name, Subtitle: "@" + u.Username + " · User settings", Active: "users", Actor: actor, CSRF: csrf, Data: pageData}, u)
 	return nil
 }
 
-func parseUser(r *http.Request) (platform.UserInput, error) {
-	var in platform.UserInput
+func (a *App) userForm(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
+	divisions, err := a.store.Divisions(r.Context(), actor)
+	if err != nil {
+		return err
+	}
+	pageData := struct {
+		Roles     []string
+		Divisions []model.Division
+	}{model.RoleNames, divisions}
+	a.success(w, r, view.Page{Page: "new-user", Title: "Create user", Subtitle: "Verify the staff identity before provisioning the account.", Active: "users", Actor: actor, CSRF: csrf, Data: pageData}, nil)
+	return nil
+}
+
+func parseUser(r *http.Request) (model.UserInput, error) {
+	var in model.UserInput
 	if api(r) {
 		err := readJSON(r, &in)
 		return in, err
 	}
 	f := r.PostForm
-	return platform.UserInput{Username: f.Get("username"), Name: f.Get("name"), StaffRef: f.Get("staff_ref"), Roles: f["roles"], Password: f.Get("password")}, nil
+	return model.UserInput{Username: f.Get("username"), Name: f.Get("name"), StaffRef: f.Get("staff_ref"), Roles: f["roles"], Password: f.Get("password"), DivisionID: f.Get("division_id")}, nil
 }
 
-func (a *App) createUser(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+func (a *App) createUser(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 	in, err := parseUser(r)
 	if err != nil {
 		return err
@@ -375,7 +394,7 @@ func (a *App) createUser(w http.ResponseWriter, r *http.Request, actor platform.
 	return nil
 }
 
-func (a *App) updateUser(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+func (a *App) updateUser(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 	in, err := parseUser(r)
 	if err != nil {
 		return err
@@ -388,15 +407,15 @@ func (a *App) updateUser(w http.ResponseWriter, r *http.Request, actor platform.
 	return nil
 }
 
-func (a *App) roles(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+func (a *App) roles(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 	in, err := parseUser(r)
 	if err != nil {
 		return err
 	}
 	if api(r) && in.Roles == nil {
-		return &platform.Problem{Status: 400, Message: "Specify the new role list. Use an empty array to remove all roles."}
+		return &model.Problem{Status: 400, Message: "Specify the new role list. Use an empty array to remove all roles."}
 	}
-	roles, err := platform.ParseRoles(in.Roles)
+	roles, err := model.ParseRoles(in.Roles)
 	if err != nil {
 		return err
 	}
@@ -408,7 +427,7 @@ func (a *App) roles(w http.ResponseWriter, r *http.Request, actor platform.Actor
 	return nil
 }
 
-func (a *App) recovery(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+func (a *App) recovery(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 	in, err := parseUser(r)
 	if err != nil {
 		return err
@@ -421,9 +440,9 @@ func (a *App) recovery(w http.ResponseWriter, r *http.Request, actor platform.Ac
 	return nil
 }
 
-func (a *App) deleteUser(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
+func (a *App) deleteUser(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
 	if !api(r) && r.PostForm.Get("confirm") != "yes" {
-		return &platform.Problem{Status: 400, Message: "Confirm the account removal before continuing."}
+		return &model.Problem{Status: 400, Message: "Confirm the account removal before continuing."}
 	}
 	if err := a.store.DeleteUser(r.Context(), actor, r.PathValue("id")); err != nil {
 		return err
@@ -432,24 +451,24 @@ func (a *App) deleteUser(w http.ResponseWriter, r *http.Request, actor platform.
 	return nil
 }
 
-func (a *App) policy(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) policy(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	p, err := a.store.Policy(r.Context(), actor)
 	if err != nil {
 		return err
 	}
-	a.success(w, r, view{Page: "policy", Title: "Security policies", Subtitle: "Configure sign-in, passwords and audit retention for your company.", Active: "policy", Actor: actor, CSRF: csrf, Data: p}, p)
+	a.success(w, r, view.Page{Page: "policy", Title: "Security policies", Subtitle: "Configure sign-in, passwords and audit retention for your company.", Active: "policy", Actor: actor, CSRF: csrf, Data: p}, p)
 	return nil
 }
 
-func (a *App) setPolicy(w http.ResponseWriter, r *http.Request, actor platform.Actor, _ string) error {
-	var p platform.Policy
+func (a *App) setPolicy(w http.ResponseWriter, r *http.Request, actor model.Actor, _ string) error {
+	var p model.Policy
 	if api(r) {
 		if err := readJSON(r, &p); err != nil {
 			return err
 		}
 	} else {
 		f := r.PostForm
-		p = platform.Policy{LoginLimit: int(intValue(f.Get("login_limit"))), LockMinutes: int(intValue(f.Get("lock_minutes"))), PasswordMin: int(intValue(f.Get("password_min"))),
+		p = model.Policy{LoginLimit: int(intValue(f.Get("login_limit"))), LockMinutes: int(intValue(f.Get("lock_minutes"))), PasswordMin: int(intValue(f.Get("password_min"))),
 			PasswordMonths: int(intValue(f.Get("password_months"))), RetentionDays: int(intValue(f.Get("retention_days"))), Blocked: f.Get("blocked"), Version: intValue(f.Get("version"))}
 	}
 	if err := a.store.SetPolicy(r.Context(), actor, p); err != nil {
@@ -468,7 +487,7 @@ func auditDate(value string, end bool) (*time.Time, error) {
 	}
 	at, err := time.Parse("2006-01-02", value)
 	if err != nil {
-		return nil, &platform.Problem{Status: 400, Message: "Enter a valid date or RFC 3339 timestamp."}
+		return nil, &model.Problem{Status: 400, Message: "Enter a valid date or RFC 3339 timestamp."}
 	}
 	if end {
 		at = at.AddDate(0, 0, 1)
@@ -476,7 +495,7 @@ func auditDate(value string, end bool) (*time.Time, error) {
 	return &at, nil
 }
 
-func (a *App) audit(w http.ResponseWriter, r *http.Request, actor platform.Actor, csrf string) error {
+func (a *App) audit(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	q := r.URL.Query()
 	from, err := auditDate(q.Get("from"), false)
 	if err != nil {
@@ -486,8 +505,16 @@ func (a *App) audit(w http.ResponseWriter, r *http.Request, actor platform.Actor
 	if err != nil {
 		return err
 	}
-	f := platform.AuditFilter{Actor: q.Get("actor"), Action: q.Get("action"), Resource: q.Get("resource"), Request: q.Get("request"), Before: max(intValue(q.Get("before")), 0), From: from, To: to}
+	f := model.AuditFilter{Actor: q.Get("actor"), Action: q.Get("action"), Resource: q.Get("resource"), Request: q.Get("request"), Division: q.Get("division"), Before: max(intValue(q.Get("before")), 0), From: from, To: to}
 	events, err := a.store.Events(r.Context(), actor, f)
+	if err != nil {
+		return err
+	}
+	if api(r) {
+		writeJSON(w, 200, events)
+		return nil
+	}
+	divisions, err := a.store.Divisions(r.Context(), actor)
 	if err != nil {
 		return err
 	}
@@ -496,11 +523,12 @@ func (a *App) audit(w http.ResponseWriter, r *http.Request, actor platform.Actor
 		q.Set("before", strconv.FormatInt(events[len(events)-1].ID, 10))
 		next = "?" + q.Encode()
 	}
-	model := struct {
-		Items          []platform.Event
-		Filter         platform.AuditFilter
+	pageData := struct {
+		Items          []model.Event
+		Filter         model.AuditFilter
 		From, To, Next string
-	}{events, f, q.Get("from"), q.Get("to"), next}
-	a.success(w, r, view{Page: "audit", Title: "Audit trail", Subtitle: "Review the actions recorded for your company.", Active: "audit", Actor: actor, CSRF: csrf, Data: model}, events)
+		Divisions      []model.Division
+	}{events, f, q.Get("from"), q.Get("to"), next, divisions}
+	a.success(w, r, view.Page{Page: "audit", Title: "Audit trail", Subtitle: "Review the actions recorded for your company.", Active: "audit", Actor: actor, CSRF: csrf, Data: pageData}, events)
 	return nil
 }
