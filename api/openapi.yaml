@@ -11,6 +11,7 @@ paths:
   /sessions:
     post:
       summary: Sign in with a username and password
+      description: Ordinary sessions expire after 30 minutes of inactivity or 12 hours total. Reset-only sessions expire after 15 minutes. Temporary passwords expire after first use or 24 hours.
       security: []
       requestBody:
         required: true
@@ -32,7 +33,10 @@ paths:
                 properties:
                   csrf_token: {type: string}
                   reset_only: {type: boolean}
+        '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/Error'}
   /sessions/current:
     get:

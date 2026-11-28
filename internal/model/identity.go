@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,9 +18,37 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-const sessionDuration = 12 * time.Hour
+const (
+	sessionDuration        = 12 * time.Hour
+	sessionIdleTimeout     = 30 * time.Minute
+	resetSessionDuration   = 15 * time.Minute
+	temporaryPasswordAge   = 24 * time.Hour
+	sessionActivityRefresh = time.Minute
+)
+
+func SessionLifetime(resetOnly bool) time.Duration {
+	if resetOnly {
+		return resetSessionDuration
+	}
+	return sessionDuration
+}
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
+
+// Sorted SHA-256 digests of common passwords that meet the 15-character minimum.
+//
+//go:embed common-passwords.sha256
+var commonPasswordDigests string
+
+func isCommonPassword(candidate string) bool {
+	hash := sha256.Sum256([]byte(candidate))
+	digest := string(hash[:])
+	index := sort.Search(len(commonPasswordDigests)/sha256.Size, func(i int) bool {
+		start := i * sha256.Size
+		return commonPasswordDigests[start:start+sha256.Size] >= digest
+	}) * sha256.Size
+	return index < len(commonPasswordDigests) && commonPasswordDigests[index:index+sha256.Size] == digest
+}
 
 type Actor struct {
 	ID           string   `json:"id"`
@@ -30,6 +61,7 @@ type Actor struct {
 	Roles        Role     `json:"-"`
 	ResetOnly    bool     `json:"reset_only"`
 	TokenHash    [32]byte `json:"-"`
+	lastSeen     time.Time
 }
 
 type Policy struct {
@@ -78,7 +110,7 @@ func passwordAllowed(password, username string, p Policy) error {
 	case "", "passwordpassword", "password12345678", "123456789012345", "1234567890123456", "qwertyuiopasdfgh", "letmeinletmeinletmein", "correct horse battery staple":
 		return problem(400, "Choose a different password.")
 	}
-	if candidate == username {
+	if candidate == username || isCommonPassword(candidate) {
 		return problem(400, "Choose a different password.")
 	}
 	for line := range strings.SplitSeq(p.Blocked, "\n") {
@@ -149,8 +181,9 @@ func (s *Store) Login(ctx context.Context, username, password string) (Login, er
 		var locked sql.NullTime
 		var changed time.Time
 		var current []byte
-		err := tx.QueryRowContext(ctx, `SELECT deleted_at IS NULL,force_change,temporary_used,failures,lock_until,password_changed,verifier,division_id
-			FROM users WHERE id=$1 FOR UPDATE`, actor.ID).Scan(&active, &force, &consumed, &failures, &locked, &changed, &current, &actor.DivisionID)
+		var currentUsername string
+		err := tx.QueryRowContext(ctx, `SELECT deleted_at IS NULL,force_change,temporary_used,failures,lock_until,password_changed,verifier,division_id,username
+			FROM users WHERE id=$1 FOR UPDATE`, actor.ID).Scan(&active, &force, &consumed, &failures, &locked, &changed, &current, &actor.DivisionID, &currentUsername)
 		if err != nil {
 			return err
 		}
@@ -160,7 +193,8 @@ func (s *Store) Login(ctx context.Context, username, password string) (Login, er
 			return err
 		}
 		e := event(actor, "user", actor.ID, "auth.login")
-		if !active || (force && consumed) || (locked.Valid && now.Before(locked.Time)) || !bytes.Equal(current, verifier) {
+		if !active || (force && (consumed || !now.Before(changed.Add(temporaryPasswordAge)))) ||
+			(locked.Valid && now.Before(locked.Time)) || currentUsername != actor.Username || !bytes.Equal(current, verifier) {
 			e.Outcome = "denied"
 			return s.audit(ctx, tx, e)
 		}
@@ -192,10 +226,12 @@ func (s *Store) Login(ctx context.Context, username, password string) (Login, er
 		}
 		token := secret()
 		tokenHash := digest(token)
-		if _, err := tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)", tokenHash[:], actor.ID, now.Add(sessionDuration)); err != nil {
+		resetOnly := force || !now.Before(expiration(changed, p.PasswordMonths))
+		if _, err := tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,user_id,expires_at,last_seen_at) VALUES($1,$2,$3,$4)",
+			tokenHash[:], actor.ID, now.Add(SessionLifetime(resetOnly)), now); err != nil {
 			return err
 		}
-		login = Login{Token: token, ResetOnly: force || !now.Before(expiration(changed, p.PasswordMonths))}
+		login = Login{Token: token, ResetOnly: resetOnly}
 		return s.audit(ctx, tx, e)
 	})
 	if err != nil {
@@ -211,7 +247,21 @@ func (s *Store) Session(ctx context.Context, token string) (Actor, error) {
 	if len(token) != 64 {
 		return Actor{}, ErrSignedOut
 	}
-	return s.session(ctx, s.db, digest(token))
+	hash := digest(token)
+	a, err := s.session(ctx, s.db, hash)
+	if err != nil {
+		return Actor{}, err
+	}
+	now := s.now()
+	if now.Sub(a.lastSeen) >= sessionActivityRefresh {
+		// Skip writes for nearby requests and never refresh an expired or revoked session.
+		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at=$2
+			WHERE token_hash=$1 AND expires_at>$2 AND last_seen_at>$3 AND last_seen_at<=$4`,
+			hash[:], now, now.Add(-sessionIdleTimeout), now.Add(-sessionActivityRefresh)); err != nil {
+			return Actor{}, err
+		}
+	}
+	return a, nil
 }
 
 func (s *Store) session(ctx context.Context, db rowSource, hash [32]byte) (Actor, error) {
@@ -220,11 +270,12 @@ func (s *Store) session(ctx context.Context, db rowSource, hash [32]byte) (Actor
 	var changed time.Time
 	var months int
 	now := s.now()
-	err := db.QueryRowContext(ctx, `SELECT u.id,u.company_id,c.name,u.username,u.name,u.roles,u.force_change,u.password_changed,c.password_months,u.division_id,d.name
+	err := db.QueryRowContext(ctx, `SELECT u.id,u.company_id,c.name,u.username,u.name,u.roles,u.force_change,u.password_changed,c.password_months,u.division_id,d.name,s.last_seen_at
 		FROM sessions s JOIN users u ON u.id=s.user_id JOIN companies c ON c.id=u.company_id
 		JOIN divisions d ON d.company_id=u.company_id AND d.id=u.division_id
-		WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.deleted_at IS NULL`, hash[:], now).
-		Scan(&a.ID, &a.CompanyID, &a.CompanyName, &a.Username, &a.Name, &a.Roles, &change, &changed, &months, &a.DivisionID, &a.DivisionName)
+		WHERE s.token_hash=$1 AND s.expires_at>$2 AND s.last_seen_at>$3 AND u.deleted_at IS NULL
+		AND (NOT u.force_change OR u.password_changed>$4)`, hash[:], now, now.Add(-sessionIdleTimeout), now.Add(-temporaryPasswordAge)).
+		Scan(&a.ID, &a.CompanyID, &a.CompanyName, &a.Username, &a.Name, &a.Roles, &change, &changed, &months, &a.DivisionID, &a.DivisionName, &a.lastSeen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Actor{}, ErrSignedOut
 	}
@@ -233,21 +284,25 @@ func (s *Store) session(ctx context.Context, db rowSource, hash [32]byte) (Actor
 }
 
 func (s *Store) authorize(ctx context.Context, tx *sql.Tx, actor Actor, needed Role, allowReset bool) (Actor, error) {
-	var company string
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM companies WHERE id=$1 FOR UPDATE", actor.CompanyID).Scan(&company); err != nil {
-		return Actor{}, missing(err)
+	if err := lockCompany(ctx, tx, actor.CompanyID); err != nil {
+		return Actor{}, err
 	}
 	current, err := s.session(ctx, tx, actor.TokenHash)
 	if err != nil {
 		return Actor{}, err
 	}
-	if company != current.CompanyID || actor.ID != current.ID || actor.DivisionID != current.DivisionID || !current.Roles.Has(needed) {
+	if actor.CompanyID != current.CompanyID || actor.ID != current.ID || actor.DivisionID != current.DivisionID || !current.Roles.Has(needed) {
 		return Actor{}, ErrForbidden
 	}
 	if current.ResetOnly && !allowReset {
 		return Actor{}, ErrReset
 	}
 	return current, nil
+}
+
+func lockCompany(ctx context.Context, tx *sql.Tx, id string) error {
+	// Serialize company mutations while allowing login audit inserts to check their foreign key.
+	return missing(tx.QueryRowContext(ctx, "SELECT id FROM companies WHERE id=$1 FOR NO KEY UPDATE", id).Scan(&id))
 }
 
 func (s *Store) Logout(ctx context.Context, a Actor) error {

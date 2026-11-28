@@ -268,10 +268,11 @@ func TestApprovalLifecycle(t *testing.T) {
 		t.Fatalf("maker saw a request that cannot be opened: %+v", otherDashboard)
 	}
 	expect(t, maker.send("POST", path+"/checker-decision", approval, true), 403)
-	expect(t, signer.send("POST", path+"/signer-decision", approval, true), 409)
+	expect(t, signer.send("POST", path+"/signer-decision", approval, true), 404)
 	expect(t, checker.send("POST", path+"/checker-decision", approval, false), 403)
 	expect(t, checker.send("POST", path+"/checker-decision", approval, true), 200)
 	expect(t, checkerOnly.send("GET", path, nil, true), 404)
+	expect(t, checkerOnly.send("POST", path+"/checker-decision", approval, true), 404)
 	queue := decode[[]model.ListedRequest](t, signer.send("GET", "/api/v1/requests?state=pending_signer", nil, true))
 	if len(queue) != 1 || !queue[0].CanSign {
 		t.Fatalf("signer queue did not identify actionable request: %+v", queue)

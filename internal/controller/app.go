@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,12 +10,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"assetregister/internal/model"
 	"assetregister/internal/view"
@@ -26,12 +30,13 @@ type Config struct {
 }
 
 type App struct {
-	store  *model.Store
-	mux    *http.ServeMux
-	screen *view.Renderer
-	log    *slog.Logger
-	config Config
-	limits loginLimits
+	store      *model.Store
+	mux        *http.ServeMux
+	screen     *view.Renderer
+	log        *slog.Logger
+	config     Config
+	limits     loginLimits
+	loginSlots chan struct{}
 }
 
 func New(store *model.Store, cfg Config, logger *slog.Logger) (http.Handler, error) {
@@ -39,18 +44,23 @@ func New(store *model.Store, cfg Config, logger *slog.Logger) (http.Handler, err
 	if err != nil {
 		return nil, err
 	}
-	a := &App{store: store, config: cfg, log: logger, screen: screen, mux: http.NewServeMux()}
+	a := &App{store: store, config: cfg, log: logger, screen: screen, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 8)}
 	a.mux.Handle("GET /static/", view.Static())
 	a.routes()
 	origin := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		if cfg.SecureCookie {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		if !strings.HasPrefix(r.URL.Path, "/static/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		if err := origin.Check(r); err != nil {
+			logger.Warn("cross-origin request denied", "method", r.Method)
 			a.fail(w, r, model.Actor{}, "", &model.Problem{Status: 403, Message: "This request came from a different origin."})
 			return
 		}
@@ -133,8 +143,8 @@ func (a *App) cookieName() string {
 	return "asset_session"
 }
 
-func (a *App) setCookie(w http.ResponseWriter, value string) {
-	age := 12 * 60 * 60
+func (a *App) setCookie(w http.ResponseWriter, value string, resetOnly bool) {
+	age := int(model.SessionLifetime(resetOnly).Seconds())
 	if value == "" {
 		age = -1
 	}
@@ -175,7 +185,7 @@ func (a *App) route(pattern string, auth, reset bool, kind, action string, fn en
 			r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 			if !api(r) {
 				if err := r.ParseForm(); err != nil {
-					a.fail(w, r, actor, csrf, &model.Problem{Status: 400, Message: "The form could not be read."})
+					a.fail(w, r, actor, csrf, invalidBody(err, "The form could not be read."))
 					return
 				}
 			}
@@ -193,8 +203,12 @@ func (a *App) route(pattern string, auth, reset bool, kind, action string, fn en
 		}
 		if err := fn(w, r, actor, csrf); err != nil {
 			var issue *model.Problem
-			if action != "" && actor.ID != "" && errors.As(err, &issue) && (issue.Status == 403 || issue.Status == 404 || issue.Status == 409) {
-				a.recordDenial(actor, kind, r.PathValue("id"), action)
+			if actor.ID != "" && errors.As(err, &issue) && (issue.Status == 403 || issue.Status == 404 || issue.Status == 409) {
+				if action != "" {
+					a.recordDenial(actor, kind, r.PathValue("id"), action)
+				} else if issue.Status == 403 || issue.Status == 404 {
+					a.log.Warn("protected route denied", "route", r.Pattern, "actor_id", actor.ID, "status", issue.Status)
+				}
 			}
 			a.fail(w, r, actor, csrf, err)
 		}
@@ -210,15 +224,36 @@ func (a *App) recordDenial(actor model.Actor, kind, id, action string) {
 }
 
 func readJSON(r *http.Request, value any) error {
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(value); err == nil {
-		var extra json.RawMessage
-		if dec.Decode(&extra) == io.EOF {
-			return nil
-		}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return &model.Problem{Status: http.StatusUnsupportedMediaType, Message: "Send the request as application/json."}
 	}
-	return &model.Problem{Status: 400, Message: "Provide a valid JSON request body."}
+	dec := json.NewDecoder(r.Body)
+	var object json.RawMessage
+	if err := dec.Decode(&object); err != nil {
+		return invalidBody(err, "Provide a valid JSON request body.")
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return invalidBody(err, "Provide exactly one JSON object.")
+	}
+	if len(object) == 0 || object[0] != '{' || !utf8.Valid(object) {
+		return &model.Problem{Status: http.StatusBadRequest, Message: "Provide a JSON object."}
+	}
+	objDecoder := json.NewDecoder(bytes.NewReader(object))
+	objDecoder.DisallowUnknownFields()
+	if err := objDecoder.Decode(value); err != nil {
+		return invalidBody(err, "Provide a valid JSON request body.")
+	}
+	return nil
+}
+
+func invalidBody(err error, message string) error {
+	var overLimit *http.MaxBytesError
+	if errors.As(err, &overLimit) {
+		return &model.Problem{Status: http.StatusRequestEntityTooLarge, Message: "The request body is too large."}
+	}
+	return &model.Problem{Status: http.StatusBadRequest, Message: message}
 }
 
 type loginLimits struct {
@@ -230,25 +265,33 @@ type loginLimits struct {
 func (l *loginLimits) allow(remote string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.start) >= time.Minute {
+	if l.seen == nil || now.Sub(l.start) >= time.Minute {
 		l.start, l.seen = now, make(map[string]int)
 	}
-	if l.seen[remote] == 0 && len(l.seen) >= 4096 {
+	if (l.seen[remote] == 0 && len(l.seen) >= 4096) || l.seen[remote] >= 180 {
 		return false
 	}
 	l.seen[remote]++
-	return l.seen[remote] <= 180
+	return true
 }
 
 func (a *App) source(r *http.Request) string {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if a.config.TrustProxy && net.ParseIP(host).IsLoopback() {
 		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-		if forwarded := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); forwarded != nil {
-			return forwarded.String()
+		if forwarded, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil && forwarded.Zone() == "" {
+			host = forwarded.String()
 		}
 	}
-	return host
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return "unknown"
+	}
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
 }
 
 func intValue(s string) int64 { result, _ := strconv.ParseInt(s, 10, 64); return result }

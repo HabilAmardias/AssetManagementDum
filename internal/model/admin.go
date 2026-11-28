@@ -301,17 +301,70 @@ func (s *Store) ResetUser(ctx context.Context, actor Actor, id, password string)
 		if err := passwordAllowed(password, username, p); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET verifier=$2,password_changed=$3,force_change=true,
-			temporary_used=false,failures=0,lock_until=NULL WHERE id=$1`, id, verifier, s.now()); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id=$1", id); err != nil {
-			return err
-		}
 		e := event(actor, "user", id, "auth.recovery_issued")
 		e.DivisionID = divisionID
-		return s.audit(ctx, tx, e)
+		return s.issueRecovery(ctx, tx, e, verifier)
 	})
+}
+
+// RecoverAdmin is the local database-owner path for a company that has lost its admin sign-in.
+func (s *Store) RecoverAdmin(ctx context.Context, username, password string) error {
+	var owner bool
+	if err := s.db.QueryRowContext(ctx, `SELECT current_user=pg_get_userbyid(datdba) FROM pg_database
+		WHERE datname=current_database()`).Scan(&owner); err != nil {
+		return err
+	}
+	if !owner {
+		return ErrForbidden
+	}
+	username = normalize(username)
+	const adminAccount = " FROM users WHERE username=$1 AND deleted_at IS NULL AND roles & $2<>0"
+	var companyID string
+	if err := s.db.QueryRowContext(ctx, "SELECT company_id"+adminAccount, username, Admin).Scan(&companyID); err != nil {
+		return missing(err)
+	}
+	p, err := policy(ctx, s.db, companyID)
+	if err != nil {
+		return err
+	}
+	if err := passwordAllowed(password, username, p); err != nil {
+		return err
+	}
+	verifier, err := s.hash(ctx, password)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if err := lockCompany(ctx, tx, companyID); err != nil {
+			return err
+		}
+		var id, divisionID string
+		if err := tx.QueryRowContext(ctx, "SELECT id,division_id"+adminAccount+" AND company_id=$3 FOR UPDATE",
+			username, Admin, companyID).Scan(&id, &divisionID); err != nil {
+			return missing(err)
+		}
+		p, err := policy(ctx, tx, companyID)
+		if err != nil {
+			return err
+		}
+		if err := passwordAllowed(password, username, p); err != nil {
+			return err
+		}
+		e := Event{CompanyID: companyID, DivisionID: divisionID, ActorID: "service:admin-recovery",
+			ResourceType: "user", ResourceID: id, Action: "auth.recovery_issued", Outcome: "success"}
+		return s.issueRecovery(ctx, tx, e, verifier)
+	})
+}
+
+func (s *Store) issueRecovery(ctx context.Context, tx *sql.Tx, e Event, verifier []byte) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET verifier=$2,password_changed=$3,force_change=true,
+		temporary_used=false,failures=0,lock_until=NULL WHERE id=$1`, e.ResourceID, verifier, s.now()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id=$1", e.ResourceID); err != nil {
+		return err
+	}
+	return s.audit(ctx, tx, e)
 }
 
 func (s *Store) SetPolicy(ctx context.Context, actor Actor, p Policy) error {

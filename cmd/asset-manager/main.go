@@ -37,7 +37,7 @@ func main() {
 
 func run(args []string, logger *slog.Logger) error {
 	if len(args) == 0 {
-		return &model.Problem{Message: "Usage: asset-manager migrate | bootstrap | serve | retain-audit"}
+		return &model.Problem{Message: "Usage: asset-manager migrate | bootstrap | recover-admin | serve | retain-audit"}
 	}
 	dsn := os.Getenv("ASSET_DATABASE_URL")
 	if dsn == "" {
@@ -80,6 +80,23 @@ func run(args []string, logger *slog.Logger) error {
 		}
 		logger.Info("Administrator created. Sign in and choose a new password.")
 		return nil
+	case "recover-admin":
+		username := flags.String("username", "", "Existing administrator username")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *username == "" {
+			return &model.Problem{Message: "Specify an existing administrator with --username."}
+		}
+		password, err := bootstrapPassword()
+		if err != nil {
+			return err
+		}
+		if err := store.RecoverAdmin(ctx, *username, password); err != nil {
+			return err
+		}
+		logger.Info("Administrator recovery credential issued. Sign in within 24 hours and choose a new password.")
+		return nil
 	case "serve":
 		listen := flags.String("listen", "127.0.0.1:8080", "Loopback HTTP listener")
 		local := flags.Bool("local-http", false, "Enable cookie transport over loopback HTTP for development")
@@ -97,7 +114,7 @@ func run(args []string, logger *slog.Logger) error {
 		}
 		return serve(ctx, *listen, handler, logger)
 	default:
-		return &model.Problem{Message: "Unknown command. Use migrate, bootstrap, serve or retain-audit."}
+		return &model.Problem{Message: "Unknown command. Use migrate, bootstrap, recover-admin, serve or retain-audit."}
 	}
 }
 

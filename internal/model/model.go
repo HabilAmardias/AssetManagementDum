@@ -296,7 +296,7 @@ func (s *Store) Events(ctx context.Context, actor Actor, f AuditFilter, limit in
 
 func (s *Store) RetainAudit(ctx context.Context) error {
 	start := s.now()
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= $1", start); err != nil {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= $1 OR last_seen_at <= $2", start, start.Add(-sessionIdleTimeout)); err != nil {
 		return err
 	}
 	list, err := s.db.QueryContext(ctx, "SELECT id FROM companies ORDER BY id")

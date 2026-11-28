@@ -1,6 +1,17 @@
 # Replace the documentation address with the VPS's public IP.
 # Use a Caddy release that supports the tls issuer's profile option.
+http://203.0.113.1 {
+	@service path /api/v1 /api/v1/* /healthz
+	@browserRead method GET HEAD
+	route {
+		respond @service "Use HTTPS." 400
+		redir @browserRead https://203.0.113.1{uri} 308
+		respond "Use HTTPS." 400
+	}
+}
+
 https://203.0.113.1 {
+	header >Strict-Transport-Security "max-age=31536000"
 	tls force_automate {
 		issuer acme {
 			dir https://acme-v02.api.letsencrypt.org/directory
@@ -10,5 +21,9 @@ https://203.0.113.1 {
 
 	reverse_proxy 127.0.0.1:8080 {
 		header_up X-Forwarded-For {remote_host}
+	}
+	handle_errors {
+		header Strict-Transport-Security "max-age=31536000"
+		respond "The service could not complete the request." {err.status_code}
 	}
 }

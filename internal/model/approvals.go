@@ -351,7 +351,9 @@ func (s *Store) Decide(ctx context.Context, actor Actor, id, stage, choice, reas
 		if err != nil {
 			return err
 		}
-		r, err := scanRequest(tx.QueryRowContext(ctx, "SELECT "+requestColumns+" FROM requests r WHERE r.company_id=$1 AND r.division_id=$2 AND r.id=$3 FOR UPDATE", actor.CompanyID, actor.DivisionID, id))
+		r, err := scanRequest(tx.QueryRowContext(ctx, "SELECT "+requestColumns+" FROM requests r "+requestEligibility+`
+			WHERE r.company_id=$1 AND r.id=$6 AND r.division_id=$7 AND `+requestVisible+` FOR UPDATE OF r`,
+			actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), id, actor.DivisionID))
 		if err != nil {
 			return err
 		}

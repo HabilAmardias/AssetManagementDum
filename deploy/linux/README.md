@@ -15,6 +15,8 @@ This creates a dedicated asset_register database, applies the migrations, instal
 
 When upgrading an existing installation for divisions, follow the backup, service stop and migration sequence in the [architecture guide](../../docs/divisions-and-mvc.md) if working from the source checkout. The upgraded application requires the division tables and grants before accepting traffic.
 
+For the session inactivity upgrade, back up the database, stop the app and audit retention job, apply `003_session_inactivity.sql` through `asset-manager migrate`, and reapply `deploy/privileges.sql` as the database owner. The runtime role needs the new column-level grant before the upgraded binary starts. Existing sessions use issue time as their last activity for the initial migration, so sessions issued more than 30 minutes earlier will require sign-in again.
+
 ## Publish over HTTPS
 
 Use a Caddy release with support for the ACME profile option. For a bundle prepared for this VPS, use its Caddyfile. To configure another IP, replace 203.0.113.1 in Caddyfile.ip.example. Add the site block to the active Caddy configuration as a separate block or imported file. Confirm the IP site can use public ports 80 and 443 and that Caddy can reach the ACME service. Validate the combined configuration before reloading Caddy.
@@ -47,6 +49,15 @@ Sign in through HTTPS and replace the temporary password. Check the timer and ru
 ```sh
 sudo systemctl start asset-register-retention.service
 systemctl list-timers asset-register-retention.timer
+```
+
+## Recover an administrator
+
+When no administrator can sign in, the database owner can issue a new one-time credential for an existing administrator from the server console. The command clears the account’s sessions and records the recovery in the company audit trail. Enter the temporary password at the prompt and have the administrator sign in within 24 hours to replace it.
+
+```sh
+sudo -u postgres env ASSET_DATABASE_URL='host=/run/postgresql dbname=asset_register user=postgres sslmode=disable' \
+  /opt/asset-register/asset-manager recover-admin --username existing-administrator
 ```
 
 Configure encrypted off-host backups for the new database using the intended backup destination.

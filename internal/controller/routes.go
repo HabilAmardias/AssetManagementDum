@@ -106,14 +106,21 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ model.Actor, _ str
 	} else {
 		in.Username, in.Password = r.PostForm.Get("username"), r.PostForm.Get("password")
 	}
+	select {
+	case a.loginSlots <- struct{}{}:
+		defer func() { <-a.loginSlots }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		return &model.Problem{Status: 429, Message: "Sign-in is busy. Try again shortly."}
+	}
 	login, err := a.store.Login(r.Context(), in.Username, in.Password)
 	if err != nil {
 		if errors.Is(err, model.ErrLogin) {
-			a.log.Warn("sign-in rejected", "actor_id", "anonymous")
+			a.log.Warn("sign-in rejected", "authentication", "password", "source", a.source(r))
 		}
 		return err
 	}
-	a.setCookie(w, login.Token)
+	a.setCookie(w, login.Token, login.ResetOnly)
 	destination := "/"
 	if login.ResetOnly {
 		destination = "/password"
@@ -131,7 +138,8 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request, actor model.Actor, 
 	if err := a.store.Logout(r.Context(), actor); err != nil {
 		return err
 	}
-	a.setCookie(w, "")
+	a.log.Info("session ended", "actor_id", actor.ID)
+	a.setCookie(w, "", false)
 	a.changed(w, r, 204, nil, "/login")
 	return nil
 }
@@ -159,7 +167,7 @@ func (a *App) password(w http.ResponseWriter, r *http.Request, actor model.Actor
 	if err := a.store.ChangePassword(r.Context(), actor, in.Current, in.New); err != nil {
 		return err
 	}
-	a.setCookie(w, "")
+	a.setCookie(w, "", false)
 	a.changed(w, r, 204, nil, "/login?changed=1")
 	return nil
 }
