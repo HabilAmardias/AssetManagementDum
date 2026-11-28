@@ -39,7 +39,7 @@
 {{define "proposal"}}
   <section class="panel form-panel">
       <div class="panel-header"><h2>{{if eq .Data.Operation "delete"}}Review removal{{else}}Asset details{{end}}</h2><span class="pill neutral">{{.Actor.DivisionName}}</span></div>
-    <form class="panel-content form-stack" method="post" action="/requests">
+    <form class="panel-content form-stack" method="post" action="/requests" data-pending="Submitting proposal…" data-success="Proposal submitted for Checker review.">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="operation" value="{{.Data.Operation}}">
       <input type="hidden" name="asset_id" value="{{.Data.Asset.ID}}">

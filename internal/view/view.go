@@ -29,8 +29,15 @@ type Page struct {
 	Data                          any
 }
 
+type passwordField struct {
+	ID, Name, Label, Autocomplete string
+}
+
 func New(logger *slog.Logger) (*Renderer, error) {
 	t, err := template.New("shell").Funcs(template.FuncMap{
+		"passwordField": func(id, name, label, autocomplete string) passwordField {
+			return passwordField{ID: id, Name: name, Label: label, Autocomplete: autocomplete}
+		},
 		"short": func(s string) string {
 			if len(s) > 8 {
 				return s[:8]

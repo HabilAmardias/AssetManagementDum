@@ -24,7 +24,7 @@ func (a *App) moveUser(w http.ResponseWriter, r *http.Request, actor model.Actor
 	}
 	target := "/users/" + id + "?saved=1"
 	if actor.ID == id {
-		target = "/login"
+		target = "/login?moved=1"
 	}
 	a.changed(w, r, 204, nil, target)
 	return nil

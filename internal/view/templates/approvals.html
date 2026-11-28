@@ -49,8 +49,8 @@
         <form action="/requests/{{$r.ID}}/{{if $r.CanCheck}}checker{{else}}signer{{end}}-decision" method="post" class="panel-content form-stack">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <label>Reason for rejection<textarea name="reason" rows="3" maxlength="1000"></textarea></label>
-          <div class="actions"><button class="primary" type="submit" name="decision" value="approve">{{if $r.CanCheck}}Approve for signing{{else}}Approve and apply{{end}}</button>
-          <button class="secondary" type="submit" name="decision" value="reject">Reject</button></div>
+          <div class="actions"><button class="primary" type="submit" name="decision" value="approve" data-pending="Recording approval…" data-success="{{if $r.CanCheck}}Approved and sent to the Signer.{{else}}Approved and applied to the register.{{end}}">{{if $r.CanCheck}}Approve for signing{{else}}Approve and apply{{end}}</button>
+          <button class="secondary" type="submit" name="decision" value="reject" data-pending="Recording rejection…" data-success="Proposal rejected.">Reject</button></div>
         </form>
       </section>
       {{end}}

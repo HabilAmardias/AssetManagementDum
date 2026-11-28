@@ -12,14 +12,14 @@
 {{define "new-user"}}
   <section class="panel form-panel">
     <div class="panel-header"><h2>Account details</h2></div>
-    <form action="/users" method="post" class="panel-content form-stack">
+    <form action="/users" method="post" data-pending="Creating account…" data-success="User account created." class="panel-content form-stack">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <div class="form-grid">
         <label>Display name<input name="name" maxlength="140" required></label>
         <label>Username<input name="username" autocomplete="off" maxlength="64" required></label>
         <label>Staff reference<input name="staff_ref" maxlength="100" required></label>
         <label>Division<select name="division_id" required>{{range .Data.Divisions}}<option value="{{.ID}}" {{if .IsDefault}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
-        <label>Temporary password<input name="password" type="password" autocomplete="new-password" required></label>
+        {{template "password-field" (passwordField "temporary-password" "password" "Temporary password" "new-password")}}
       </div>
       <fieldset><legend>Roles</legend><div class="checks">{{range .Data.Roles}}<label><input name="roles" type="checkbox" value="{{.}}">{{.}}</label>{{end}}</div></fieldset>
       <p class="muted">Share the temporary password privately. The user will replace it on first sign-in.</p>
@@ -33,7 +33,7 @@
   <div class="pair">
     <section class="panel">
       <div class="panel-header"><h2>Profile</h2></div>
-      <form action="/users/{{$u.ID}}/details" method="post" class="panel-content form-stack">
+      <form action="/users/{{$u.ID}}/details" method="post" data-pending="Saving profile…" data-success="Profile saved." class="panel-content form-stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label>Display name<input name="name" value="{{$u.Name}}" maxlength="140" required></label>
         <label>Username<input name="username" value="{{$u.Username}}" maxlength="64" required></label>
@@ -43,7 +43,7 @@
     </section>
     <section class="panel">
       <div class="panel-header"><h2>Assigned roles</h2></div>
-      <form action="/users/{{$u.ID}}/roles" method="post" class="panel-content form-stack">
+      <form action="/users/{{$u.ID}}/roles" method="post" data-pending="Saving roles…" data-success="Roles updated." class="panel-content form-stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <div class="checks">{{range .Data.Roles}}<label><input name="roles" type="checkbox" value="{{.}}" {{if member $u.Roles .}}checked{{end}} {{if eq $u.ID $.Actor.ID}}disabled{{end}}>{{.}}</label>{{end}}</div>
         {{if ne $u.ID .Actor.ID}}<p class="muted">A role change signs this user out.</p><button type="submit" class="primary">Save roles</button>
@@ -54,7 +54,7 @@
   <div class="pair spaced">
     <section class="panel">
       <div class="panel-header"><h2>Division assignment</h2></div>
-      <form action="/users/{{$u.ID}}/division" method="post" class="panel-content form-stack">
+      <form action="/users/{{$u.ID}}/division" method="post" data-pending="Saving division assignment…" data-success="Division assignment saved." class="panel-content form-stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label>Division<select name="division_id" required>{{range .Data.Divisions}}<option value="{{.ID}}" {{if eq .ID $u.DivisionID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
         <p class="muted">Moving the account signs it out and invalidates open requests it submitted or checked.</p>
@@ -63,15 +63,15 @@
     </section>
     {{if ne $u.ID .Actor.ID}}<section class="panel">
       <div class="panel-header"><h2>Password recovery</h2></div>
-      <form action="/users/{{$u.ID}}/recovery" method="post" class="panel-content form-stack">
+      <form action="/users/{{$u.ID}}/recovery" method="post" data-pending="Issuing recovery password…" data-success="Recovery password issued." class="panel-content form-stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <label>Temporary password<input name="password" type="password" autocomplete="new-password" required></label>
+        {{template "password-field" (passwordField "temporary-password" "password" "Temporary password" "new-password")}}
         <button type="submit" class="secondary">Issue recovery password</button>
       </form>
     </section>{{end}}
     <section class="panel">
       <div class="panel-header"><h2>Remove account</h2></div>
-      <form action="/users/{{$u.ID}}/delete" method="post" class="panel-content form-stack">
+      <form action="/users/{{$u.ID}}/delete" method="post" data-pending="Removing account…" data-success="User account removed." class="panel-content form-stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <p>Removing this account revokes its sessions and preserves its audit history.</p>
         <div class="checks"><label><input name="confirm" type="checkbox" value="yes" required>Confirm removal</label></div>
@@ -88,7 +88,7 @@
       <div class="panel-header"><h2>Company divisions</h2></div>
       <div class="panel-content form-stack">
       {{range .Data}}
-        <form action="/divisions/{{.ID}}" method="post" class="form-stack">
+        <form action="/divisions/{{.ID}}" method="post" data-pending="Saving division name…" data-success="Division name saved." class="form-stack">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <label>Division name{{if .IsDefault}} (default){{end}}<input name="name" value="{{.Name}}" maxlength="100" required></label>
           <button type="submit" class="secondary">Save name</button>
@@ -98,7 +98,7 @@
     </section>
     <section class="panel">
       <div class="panel-header"><h2>Add division</h2></div>
-      <form action="/divisions" method="post" class="panel-content form-stack">
+      <form action="/divisions" method="post" data-pending="Creating division…" data-success="Division created." class="panel-content form-stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label>Division name<input name="name" maxlength="100" required></label>
         <button type="submit" class="primary">Create division</button>
@@ -110,7 +110,7 @@
 {{define "policy"}}
   <section class="panel form-panel">
     <div class="panel-header"><h2>Company policy</h2></div>
-    <form action="/policy" method="post" class="panel-content form-stack">
+    <form action="/policy" method="post" data-pending="Saving company policy…" data-success="Company policy saved." class="panel-content form-stack">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="version" value="{{.Data.Version}}">
       <fieldset><legend>Login protection</legend><div class="form-grid">

@@ -83,6 +83,8 @@ func (a *App) loginPage(w http.ResponseWriter, r *http.Request, _ model.Actor, _
 	v := view.Page{Page: "login", Title: "Sign in"}
 	if r.URL.Query().Get("changed") == "1" {
 		v.Notice = "Password updated. Sign in with your new password."
+	} else if r.URL.Query().Get("moved") == "1" {
+		v.Notice = "Division assignment saved. Sign in to your new division."
 	}
 	a.screen.Render(w, v, 200)
 	return nil

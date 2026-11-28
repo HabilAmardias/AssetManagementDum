@@ -5,32 +5,41 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>{{.Title}} · Asset Register</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/app.css?v=2">
+  <script src="/static/app.js?v=2" defer></script>
 </head>
 <body>
+<div data-shell>
 {{if or (eq .Page "login") (eq .Page "password") (not .Actor.ID)}}
-  <main class="auth-layout">
+  <main class="auth-layout{{if ne .Page "login"}} auth-compact{{end}}">
     <section class="auth-brand">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">▤</span><span>Asset Register</span></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Asset Register</span></div>
       <div class="auth-copy">
-        <h1>Company asset management</h1>
-        <p>Track inventory changes from proposal through final approval.</p>
+        <p class="eyebrow">Company asset management</p>
+        <p class="auth-intro">One register.<br>Clear approvals.</p>
+        <p>Manage your division’s assets and follow every change from proposal to final approval.</p>
       </div>
-      <div class="auth-decoration" aria-hidden="true"><i></i><i></i><i></i></div>
     </section>
     <div class="auth-panel">
-      <div class="auth-card">
+      <div class="auth-card content-slot" data-content-slot>
+      <div data-content>
       {{if eq .Page "login"}}{{template "login" .}}
       {{else if eq .Page "password"}}{{template "password" .}}
-      {{else}}{{template "error" .}}{{end}}
+      {{else}}<h1>{{.Title}}</h1>{{template "error" .}}{{end}}
+      </div>
       </div>
     </div>
+    <ol class="approval-flow" aria-label="Asset approval workflow">
+      <li><strong>Maker</strong><span>Proposes a change</span></li>
+      <li><strong>Checker</strong><span>Reviews the proposal</span></li>
+      <li><strong>Signer</strong><span>Authorizes the change</span></li>
+    </ol>
   </main>
 {{else}}
   <a class="skip" href="#main-content">Skip to main content</a>
   <div class="workspace">
     <aside class="sidebar">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">▤</span><span>Asset Register</span></a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Asset Register</span></a>
       <div class="company"><span class="company-mark" aria-hidden="true">▦</span><div><small>{{.Actor.CompanyName}}</small><strong>{{.Actor.DivisionName}}</strong></div></div>
       <nav aria-label="Main navigation">
         <div class="nav-label">Workspace</div>
@@ -50,7 +59,7 @@
       </nav>
       <div class="sidebar-footer">
         <p>{{.Actor.Name}}</p>
-        <div class="foot-links"><a href="/password">Password</a><form action="/logout" method="post">
+        <div class="foot-links"><a href="/password">Password</a><form action="/logout" method="post" data-pending="Signing out…" data-success="Signed out.">
         <input type="hidden" name="csrf" value="{{.CSRF}}"><button class="text-button" type="submit">Sign out</button></form></div>
       </div>
     </aside>
@@ -65,7 +74,8 @@
           {{if and (.Actor.Roles.Has 1) (or (eq .Page "dashboard") (eq .Page "assets") (eq .Page "requests"))}}<a class="button primary" href="/requests/new"><span aria-hidden="true">+</span> New proposal</a>{{end}}
           {{if eq .Page "users"}}<a class="button primary" href="/users/new"><span aria-hidden="true">+</span> Create user</a>{{end}}
         </div>
-        {{if .Notice}}<div class="notice" role="status">{{.Notice}}</div>{{end}}
+        <div class="content-slot" data-content-slot><div data-content>
+        {{if .Notice}}<div class="notice" role="status" data-flash>{{.Notice}}</div>{{end}}
         {{if eq .Page "dashboard"}}{{template "dashboard" .}}
         {{else if eq .Page "assets"}}{{template "assets" .}}
         {{else if eq .Page "asset"}}{{template "asset" .}}
@@ -79,38 +89,59 @@
         {{else if eq .Page "policy"}}{{template "policy" .}}
         {{else if eq .Page "audit"}}{{template "audit" .}}
         {{else}}{{template "error" .}}{{end}}
+        </div></div>
       </main>
     </div>
   </div>
 {{end}}
+</div>
+<div class="toast-stack" data-toasts></div>
+<div class="sr-only" role="status" aria-atomic="true" data-status></div>
+<div class="sr-only" role="alert" aria-atomic="true" data-alert></div>
+<template id="page-skeleton">
+  <div class="loading-view" aria-hidden="true">
+    <div class="skeleton-metrics"><span></span><span></span><span></span></div>
+    <div class="skeleton-panel panel"><span></span><span></span><span></span><span></span></div>
+  </div>
+</template>
 </body>
 </html>{{end}}
 
 {{define "login"}}
-  <h2>Sign in</h2>
+  <h1>Sign in</h1>
   <p class="muted">Use the account provided by your company administrator.</p>
   {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
-  {{if .Notice}}<div class="notice" role="status">{{.Notice}}</div>{{end}}
-  <form class="form-stack" action="/login" method="post">
+  {{if .Notice}}<div class="notice" role="status" data-flash>{{.Notice}}</div>{{end}}
+  <form class="form-stack" action="/login" method="post" data-pending="Signing in…" data-success="Signed in.">
     <label>Username<input name="username" type="text" autocomplete="username" maxlength="64" required autofocus></label>
-    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    {{template "password-field" (passwordField "sign-in-password" "password" "Password" "current-password")}}
     <button class="primary" type="submit">Sign in</button>
   </form>
 {{end}}
 
 {{define "password"}}
-  <h2>Change password</h2>
+  <h1>Change password</h1>
   {{if .Actor.ResetOnly}}<p class="muted">Set a new password to continue to your company workspace.</p>{{else}}<p class="muted">After your password changes, sign in again.</p>{{end}}
   {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
-  <form class="form-stack" action="/password" method="post">
+  <form class="form-stack" action="/password" method="post" data-pending="Updating your password…">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Current or temporary password<input name="current_password" type="password" autocomplete="current-password" required></label>
-    <label>New password<input name="new_password" type="password" autocomplete="new-password" required></label>
-    <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
+    {{template "password-field" (passwordField "current-password" "current_password" "Current or temporary password" "current-password")}}
+    {{template "password-field" (passwordField "new-password" "new_password" "New password" "new-password")}}
+    {{template "password-field" (passwordField "confirm-password" "confirm" "Confirm new password" "new-password")}}
     <button class="primary" type="submit">Update password</button>
   </form>
-  {{if .Actor.ResetOnly}}<form action="/logout" method="post" class="spaced"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="secondary" type="submit">Sign out</button></form>
+  {{if .Actor.ResetOnly}}<form action="/logout" method="post" class="spaced" data-pending="Signing out…" data-success="Signed out."><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="secondary" type="submit">Sign out</button></form>
   {{else}}<a class="spaced inline" href="/">Back to dashboard</a>{{end}}
+{{end}}
+
+{{define "password-field"}}
+  <div class="password-field">
+    <label for="{{.ID}}">{{.Label}}</label>
+    <div class="password-control">
+      <input id="{{.ID}}" name="{{.Name}}" type="password" autocomplete="{{.Autocomplete}}" required>
+      <button type="button" data-password-toggle data-field-label="{{.Label}}" aria-controls="{{.ID}}" aria-label="Show {{.Label}}" hidden>Show</button>
+    </div>
+  </div>
 {{end}}
 
 {{define "error"}}
