@@ -4,6 +4,8 @@ const shell = () => document.querySelector("[data-shell]");
 const toasts = document.querySelector("[data-toasts]");
 const status = document.querySelector("[data-status]");
 const alert = document.querySelector("[data-alert]");
+const routeProgress = document.querySelector("[data-route-progress]");
+const skeletonDelay = 140;
 let navigation;
 let saving = false;
 let pendingHistory;
@@ -12,7 +14,8 @@ function notify(kind, message, toast) {
   for (const existing of [...toasts.children]) {
     if (existing !== toast) existing.remove();
   }
-  if (!toast) {
+  if (!toast?.isConnected || toast.inert) {
+    toast?.remove();
     toast = document.createElement("div");
     toast.className = "toast";
     toasts.append(toast);
@@ -28,17 +31,26 @@ function notify(kind, message, toast) {
   close.type = "button";
   close.setAttribute("aria-label", "Dismiss notification");
   close.textContent = "×";
-  close.addEventListener("click", () => toast.remove());
+  close.addEventListener("click", () => closeToast(toast));
   toast.replaceChildren(icon, copy, close);
 
   status.textContent = kind === "error" ? "" : message;
   alert.textContent = kind === "error" ? message : "";
   if (kind === "success") {
     window.setTimeout(() => {
-      if (!toast.matches(":hover, :focus-within")) toast.remove();
+      if (!toast.matches(":hover, :focus-within")) closeToast(toast);
     }, 6500);
   }
   return toast;
+}
+
+function closeToast(toast) {
+  if (!toast.isConnected || toast.inert) return;
+  if (toast.contains(document.activeElement)) focusHeading(shell());
+  toast.inert = true;
+  toast.classList.add("toast-leaving");
+  const animations = toast.getAnimations?.() || [];
+  void Promise.allSettled(animations.map(animation => animation.finished)).then(() => toast.remove());
 }
 
 function togglePassword(button, visible) {
@@ -60,15 +72,27 @@ function hidePasswords(root) {
 function showSkeleton(url) {
   const slot = shell().querySelector("[data-content-slot]");
   const content = slot.querySelector("[data-content]");
-  const skeleton = document.getElementById("page-skeleton").content.firstElementChild.cloneNode(true);
-  if (url.pathname === "/") skeleton.dataset.layout = "dashboard";
   slot.setAttribute("aria-busy", "true");
-  content.hidden = true;
-  slot.append(skeleton);
+  let skeleton;
+  let previousFocus;
+  // Keep the current view visible on fast responses to avoid flashing a skeleton.
+  const timer = window.setTimeout(() => {
+    skeleton = document.getElementById("page-skeleton").content.firstElementChild.cloneNode(true);
+    if (url.pathname === "/") skeleton.dataset.layout = "dashboard";
+    previousFocus = content.contains(document.activeElement) ? document.activeElement : null;
+    routeProgress.hidden = false;
+    content.hidden = true;
+    slot.append(skeleton);
+  }, skeletonDelay);
   return () => {
-    skeleton.remove();
+    window.clearTimeout(timer);
+    routeProgress.hidden = true;
+    skeleton?.remove();
     content.hidden = false;
     slot.removeAttribute("aria-busy");
+    if (previousFocus?.isConnected && document.activeElement === document.body) {
+      previousFocus.focus({ preventScroll: true });
+    }
   };
 }
 
@@ -90,11 +114,22 @@ async function fetchScreen(url, options) {
   };
 }
 
-function render(screen, replace) {
+function focusHeading(root, autofocus = false) {
+  const focus = (autofocus && root.querySelector("[autofocus]"))
+    || root.querySelector(".auth-card h1, .page-head h1")
+    || root.querySelector("main");
+  const needsTabIndex = focus.tabIndex < 0;
+  if (needsTabIndex) focus.setAttribute("tabindex", "-1");
+  focus.focus({ preventScroll: true });
+  if (needsTabIndex) focus.removeAttribute("tabindex");
+}
+
+function render(screen, replace, motion) {
   if (screen.notice) {
     screen.root.querySelector("[data-flash]").remove();
     for (const key of ["saved", "changed", "moved"]) screen.url.searchParams.delete(key);
   }
+  if (motion) screen.root.dataset.motion = motion;
   shell().replaceWith(screen.root);
   document.title = screen.title;
   enhance(screen.root);
@@ -103,21 +138,16 @@ function render(screen, replace) {
     else history.pushState(null, "", screen.url);
   }
   window.scrollTo(0, 0);
-  const focus = screen.root.querySelector("[autofocus]")
-    || screen.root.querySelector(".auth-card h1, .page-head h1")
-    || screen.root.querySelector("main");
-  const needsTabIndex = focus.tabIndex < 0;
-  if (needsTabIndex) focus.setAttribute("tabindex", "-1");
-  focus.focus({ preventScroll: true });
-  if (needsTabIndex) focus.removeAttribute("tabindex");
+  focusHeading(screen.root, true);
 }
 
 function dismissPending(toast) {
-  toast?.remove();
-  if (!toast || !toasts.querySelector('[data-kind="pending"]')) status.textContent = "";
+  if (!toast.isConnected) return;
+  toast.remove();
+  status.textContent = "";
 }
 
-async function navigate(url, { pop = false, filter = false } = {}) {
+async function navigate(url, { pop = false, filter = false, motion } = {}) {
   navigation?.controller.abort();
   navigation?.stopLoading();
   const controller = new AbortController();
@@ -131,7 +161,7 @@ async function navigate(url, { pop = false, filter = false } = {}) {
     const screen = await fetchScreen(url, { signal: controller.signal });
     if (controller.signal.aborted) return;
     if (!screen.root) throw new Error("Page response was incomplete.");
-    if (screen.ok || !filter || pop) render(screen, pop);
+    if (screen.ok || !filter || pop) render(screen, pop, motion);
     if (!screen.ok) {
       if (filter) notify("error", screen.issue || "The filters could not be applied.", toast);
       else status.textContent = screen.title;
@@ -186,7 +216,7 @@ async function submit(form, url, body, button) {
     }
     if (!pendingHistory) {
       const replacesAuthPage = ["/login", "/logout", "/password"].includes(url.pathname) || onAuthPage;
-      render(screen, replacesAuthPage);
+      render(screen, replacesAuthPage, "result");
     }
     const success = button?.dataset.success || form.dataset.success || screen.notice || "Saved successfully.";
     notify("success", screen.notice && onAuthPage ? screen.notice : success, toast);
@@ -218,7 +248,11 @@ document.addEventListener("click", event => {
   const url = new URL(link.href);
   if (url.origin !== location.origin || url.hash) return;
   event.preventDefault();
-  if (!saving) void navigate(url);
+  if (!saving) {
+    const motion = link.relList.contains("prev") ? "previous"
+      : link.relList.contains("next") ? "next" : undefined;
+    void navigate(url, { motion });
+  }
 });
 
 document.addEventListener("submit", event => {

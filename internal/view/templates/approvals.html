@@ -15,7 +15,7 @@
   {{$r := .Data}}
   <div class="detail-layout">
     <section class="panel">
-      <div class="panel-header"><h2>{{title $r.Operation}} asset</h2><span class="pill {{$r.State}}">{{state $r.State}}</span></div>
+      <div class="panel-header"><h2>{{title $r.Operation}} asset</h2><span class="pill {{$r.State}}" data-approval-state>{{state $r.State}}</span></div>
       <div class="panel-content"><dl class="details">
         <dt>Request ID</dt><dd class="mono">{{$r.ID}}</dd>
         <dt>Submitted by</dt><dd>{{$r.MakerName}} <small class="mono block">{{$r.MakerID}}</small></dd>

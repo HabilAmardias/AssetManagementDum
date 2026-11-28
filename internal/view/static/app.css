@@ -26,6 +26,9 @@
   --space-2: 1rem;
   --space-3: 1.5rem;
   --space-4: 2rem;
+  --motion-fast: 140ms;
+  --motion-enter: 300ms;
+  --motion-ease: cubic-bezier(.2, .75, .25, 1);
   color: var(--ink);
   background: var(--canvas);
 }
@@ -328,6 +331,15 @@ button:disabled { opacity: .65; }
 .auth-card .password-control button { color: #afe3e1; }
 
 .content-slot { position: relative; }
+.route-progress {
+  position: fixed;
+  z-index: 12;
+  inset: 0 0 auto;
+  height: 3px;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--teal);
+}
 .loading-view { --bone: #e0e8ef; --bone-light: #f5f9fc; }
 .skeleton-metrics { display: none; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-2); }
 .loading-view[data-layout="dashboard"] .skeleton-metrics { display: grid; }
@@ -335,7 +347,6 @@ button:disabled { opacity: .65; }
 .skeleton-panel span, .skeleton-metrics span {
   display: block;
   background: linear-gradient(100deg, var(--bone) 30%, var(--bone-light), var(--bone) 70%) 0 0 / 240% 100%;
-  animation: shimmer 1.65s ease-in-out infinite;
   border-radius: 8px;
   height: 1rem;
 }
@@ -347,7 +358,6 @@ button:disabled { opacity: .65; }
 .auth-card .skeleton-metrics { display: none; }
 .auth-card .skeleton-panel { background: transparent; border: 0; box-shadow: none; padding: .75rem 0; }
 .auth-card .skeleton-panel span + span { height: 2.4rem; width: 100%; }
-@keyframes shimmer { to { background-position: -240% 0; } }
 
 .toast-stack {
   position: fixed;
@@ -385,14 +395,10 @@ button:disabled { opacity: .65; }
   border: 2px solid #7990a6;
   border-top-color: var(--teal);
   border-radius: 50%;
-  animation: spin .85s linear infinite;
 }
 .toast button { background: transparent; color: inherit; min-width: 44px; padding: 0; font-size: 1.15rem; }
 .toast button:focus-visible { outline-color: var(--teal); outline-offset: -3px; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-panel span, .skeleton-metrics span, .toast[data-kind="pending"] .toast-icon { animation: none; }
-}
+.toast-leaving { pointer-events: none; }
 
 @media (max-width: 1080px) {
   .workspace { grid-template-columns: 203px minmax(0, 1fr); }
@@ -451,4 +457,71 @@ button:disabled { opacity: .65; }
   color: var(--muted);
   font-size: .85rem;
   font-variant-numeric: tabular-nums;
+}
+
+/* Feedback is immediate. Motion enhances the state changes when enabled. */
+@media (prefers-reduced-motion: no-preference) {
+  .workspace .page-head,
+  .workspace [data-content],
+  .auth-brand .brand,
+  .auth-copy,
+  .auth-card,
+  .approval-flow li,
+  .loading-view {
+    animation: reveal-view var(--motion-enter) var(--motion-ease) backwards;
+  }
+  .workspace [data-content], .auth-copy { animation-delay: 40ms; }
+  .approval-flow li { animation-delay: 65ms; }
+  .approval-flow li:nth-child(2) { animation-delay: 105ms; }
+  .approval-flow li:nth-child(3) { animation-delay: 145ms; }
+  [data-motion="next"] [data-content] { --enter-x: 9px; --enter-y: 0px; }
+  [data-motion="previous"] [data-content] { --enter-x: -9px; --enter-y: 0px; }
+  [data-motion="result"] [data-approval-state] {
+    animation: confirm-state var(--motion-enter) var(--motion-ease) 120ms backwards;
+  }
+
+  .route-progress { background: rgb(58 80 107 / .22); }
+  .route-progress::after {
+    content: "";
+    display: block;
+    width: 35%;
+    height: 100%;
+    background: linear-gradient(90deg, var(--slate), var(--teal));
+    animation: loading-track 1.2s ease-in-out infinite;
+  }
+  .skeleton-panel span, .skeleton-metrics span { animation: shimmer 1.65s ease-in-out infinite; }
+  .skeleton-panel span:nth-child(2) { animation-delay: 60ms; }
+  .skeleton-panel span:nth-child(3) { animation-delay: 120ms; }
+  .skeleton-panel span:nth-child(4) { animation-delay: 180ms; }
+
+  .toast { animation: reveal-view var(--motion-enter) var(--motion-ease) backwards; }
+  .toast.toast-leaving { animation: dismiss-toast var(--motion-fast) ease-in forwards; }
+  .toast[data-kind="pending"] .toast-icon { animation: spin .85s linear infinite; }
+  .toast[data-kind="success"] .toast-icon, .toast[data-kind="error"] .toast-icon {
+    animation: confirm-state var(--motion-enter) var(--motion-ease) backwards;
+  }
+
+  button, .button, .metric, .sidebar nav a, .tabs a, .table-scroll tbody tr {
+    transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease,
+      color var(--motion-fast) ease, opacity var(--motion-fast) ease, transform var(--motion-fast) var(--motion-ease);
+  }
+  .primary:active, .secondary:active, .danger:active { transform: translateY(1px); }
+
+  @keyframes reveal-view {
+    from { opacity: .68; transform: translate(var(--enter-x, 0px), var(--enter-y, 7px)); }
+  }
+  @keyframes confirm-state {
+    from { transform: scale(.92); }
+    68% { transform: scale(1.06); }
+  }
+  @keyframes dismiss-toast { to { opacity: 0; transform: translateY(6px); } }
+  @keyframes loading-track { from { transform: translateX(-100%); } to { transform: translateX(285%); } }
+  @keyframes shimmer { to { background-position: -240% 0; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .metric:hover { transform: translateY(-2px); }
+  .sidebar nav a:hover > span { transform: translateX(2px); }
+  .sidebar nav a > span { transition: transform var(--motion-fast) var(--motion-ease); }
 }

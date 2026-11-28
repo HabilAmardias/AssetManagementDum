@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>{{.Title}} · Asset Register</title>
-  <link rel="stylesheet" href="/static/app.css?v=3">
-  <script src="/static/app.js?v=2" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=4">
+  <script src="/static/app.js?v=3" defer></script>
 </head>
 <body>
+<div class="route-progress" data-route-progress hidden aria-hidden="true"></div>
 <div data-shell>
 {{if or (eq .Page "login") (eq .Page "password") (not .Actor.ID)}}
   <main class="auth-layout{{if ne .Page "login"}} auth-compact{{end}}">
