@@ -20,12 +20,17 @@ func companyDivision(ctx context.Context, db rowSource, company, id string) (Div
 	return d, missing(err)
 }
 
-func (s *Store) Divisions(ctx context.Context, actor Actor) ([]Division, error) {
+// DivisionOptions returns the full set of choices for assignment and audit filters.
+func (s *Store) DivisionOptions(ctx context.Context, actor Actor) ([]Division, error) {
+	return s.Divisions(ctx, actor, 0, nil)
+}
+
+func (s *Store) Divisions(ctx context.Context, actor Actor, offset int, limit *int) ([]Division, error) {
 	if !actor.Roles.Has(Admin) {
 		return nil, ErrForbidden
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,is_default FROM divisions WHERE company_id=$1
-		ORDER BY is_default DESC,lower(name),id`, actor.CompanyID)
+		ORDER BY is_default DESC,lower(name),id LIMIT $3 OFFSET $2`, actor.CompanyID, offset, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,12 @@ type Page struct {
 	Data                          any
 }
 
+type Pagination struct {
+	Label                 string
+	Number                int
+	First, Previous, Next string
+}
+
 type passwordField struct {
 	ID, Name, Label, Autocomplete string
 }

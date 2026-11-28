@@ -165,39 +165,54 @@ func (a *App) password(w http.ResponseWriter, r *http.Request, actor model.Actor
 }
 
 func (a *App) dashboard(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
-	d, err := a.store.Dashboard(r.Context(), actor)
+	q := r.URL.Query()
+	categorySize := previewSize
+	if api(r) {
+		categorySize = listSize
+	}
+	categoryNumber := pageNumber(q, "category_page")
+	d, err := a.store.Dashboard(r.Context(), actor, (categoryNumber-1)*categorySize, categorySize+1)
 	if err != nil {
 		return err
 	}
+	categories, categoryPager := paginate(r, "category_page", "Asset category pages", categorySize, d.Categories)
+	d.Categories = categories
+	writePageLinks(w, r, categoryPager)
 	if api(r) {
 		writeJSON(w, 200, d)
 		return nil
 	}
-	requests, err := a.store.Requests(r.Context(), actor, "", false, 0)
+	requestNumber := pageNumber(q, "request_page")
+	requests, err := a.store.Requests(r.Context(), actor, "", false, (requestNumber-1)*previewSize, previewSize+1)
 	if err != nil {
 		return err
 	}
+	recent, requestPager := paginate(r, "request_page", "Recent request pages", previewSize, requests)
 	pageData := struct {
-		Summary model.Dashboard
-		Recent  []model.ListedRequest
-	}{d, requests[:min(len(requests), 5)]}
+		Summary                     model.Dashboard
+		Recent                      []model.ListedRequest
+		CategoryPager, RequestPager view.Pagination
+	}{d, recent, categoryPager, requestPager}
 	a.success(w, r, view.Page{Page: "dashboard", Title: "Dashboard", Subtitle: "A snapshot of your division’s asset inventory and approvals.", Active: "dashboard", Actor: actor, CSRF: csrf, Data: pageData}, d)
 	return nil
 }
 
 func (a *App) assets(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	q := r.URL.Query()
-	f := model.AssetFilter{Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), Offset: offset(q)}
+	f := model.AssetFilter{Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"),
+		Offset: (pageNumber(q, "page") - 1) * listSize, Limit: listSize + 1}
 	records, err := a.store.Assets(r.Context(), actor, f)
 	if err != nil {
 		return err
 	}
+	records, pager := paginate(r, "page", "Asset register pages", listSize, records)
+	writePageLinks(w, r, pager)
 	pageData := struct {
 		Items    []model.Asset
 		Filter   model.AssetFilter
 		Statuses []string
-		Next     string
-	}{records, f, model.Statuses, nextPage(r, len(records))}
+		Pager    view.Pagination
+	}{records, f, model.Statuses, pager}
 	a.success(w, r, view.Page{Page: "assets", Title: "Asset register", Subtitle: "Browse approved asset records in your division.", Active: "assets", Actor: actor, CSRF: csrf, Data: pageData}, records)
 	return nil
 }
@@ -214,15 +229,17 @@ func (a *App) asset(w http.ResponseWriter, r *http.Request, actor model.Actor, c
 func (a *App) requests(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
 	q := r.URL.Query()
 	state, own := q.Get("state"), q.Get("mine") == "1"
-	items, err := a.store.Requests(r.Context(), actor, state, own, offset(q))
+	items, err := a.store.Requests(r.Context(), actor, state, own, (pageNumber(q, "page")-1)*listSize, listSize+1)
 	if err != nil {
 		return err
 	}
+	items, pager := paginate(r, "page", "Proposal pages", listSize, items)
+	writePageLinks(w, r, pager)
 	pageData := struct {
 		Items []model.ListedRequest
 		Own   bool
-		Next  string
-	}{items, own, nextPage(r, len(items))}
+		Pager view.Pagination
+	}{items, own, pager}
 	title, subtitle, active := "Request activity", "Follow proposed asset changes you can access.", "requests"
 	switch {
 	case own || actor.Roles == model.Maker:
@@ -326,14 +343,16 @@ func (a *App) decide(stage string) endpoint {
 }
 
 func (a *App) users(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
-	items, err := a.store.Users(r.Context(), actor, offset(r.URL.Query()))
+	items, err := a.store.Users(r.Context(), actor, (pageNumber(r.URL.Query(), "page")-1)*listSize, listSize+1)
 	if err != nil {
 		return err
 	}
+	items, pager := paginate(r, "page", "User pages", listSize, items)
+	writePageLinks(w, r, pager)
 	pageData := struct {
 		Items []model.User
-		Next  string
-	}{items, nextPage(r, len(items))}
+		Pager view.Pagination
+	}{items, pager}
 	a.success(w, r, view.Page{Page: "users", Title: "User management", Subtitle: "Provision accounts and manage who can take each approval stage.", Active: "users", Actor: actor, CSRF: csrf, Data: pageData}, items)
 	return nil
 }
@@ -347,7 +366,7 @@ func (a *App) user(w http.ResponseWriter, r *http.Request, actor model.Actor, cs
 		writeJSON(w, 200, u)
 		return nil
 	}
-	divisions, err := a.store.Divisions(r.Context(), actor)
+	divisions, err := a.store.DivisionOptions(r.Context(), actor)
 	if err != nil {
 		return err
 	}
@@ -361,7 +380,7 @@ func (a *App) user(w http.ResponseWriter, r *http.Request, actor model.Actor, cs
 }
 
 func (a *App) userForm(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
-	divisions, err := a.store.Divisions(r.Context(), actor)
+	divisions, err := a.store.DivisionOptions(r.Context(), actor)
 	if err != nil {
 		return err
 	}
@@ -507,30 +526,56 @@ func (a *App) audit(w http.ResponseWriter, r *http.Request, actor model.Actor, c
 	if err != nil {
 		return err
 	}
-	f := model.AuditFilter{Actor: q.Get("actor"), Action: q.Get("action"), Resource: q.Get("resource"), Request: q.Get("request"), Division: q.Get("division"), Before: max(intValue(q.Get("before")), 0), From: from, To: to}
-	events, err := a.store.Events(r.Context(), actor, f)
+	f := model.AuditFilter{
+		Actor: q.Get("actor"), Action: q.Get("action"), Resource: q.Get("resource"), Request: q.Get("request"),
+		Division: q.Get("division"), From: from, To: to,
+		Before: max(intValue(q.Get("before")), 0), After: max(intValue(q.Get("after")), 0),
+	}
+	if f.Before > 0 && f.After > 0 {
+		return &model.Problem{Status: 400, Message: "Choose either an older or a newer audit cursor."}
+	}
+	page, err := a.store.Events(r.Context(), actor, f, listSize)
 	if err != nil {
 		return err
 	}
+	pager := view.Pagination{Label: "Audit event pages"}
+	cursorURL := func(key string, id int64) string {
+		q := r.URL.Query()
+		q.Del("before")
+		q.Del("after")
+		if key != "" {
+			q.Set(key, strconv.FormatInt(id, 10))
+		}
+		if len(q) == 0 {
+			return r.URL.Path
+		}
+		return r.URL.Path + "?" + q.Encode()
+	}
+	if page.Newer {
+		pager.Previous = cursorURL("after", page.Items[0].ID)
+	}
+	if page.Older {
+		pager.Next = cursorURL("before", page.Items[len(page.Items)-1].ID)
+	}
+	if page.Newer || (len(page.Items) == 0 && (f.Before > 0 || f.After > 0)) {
+		pager.First = cursorURL("", 0)
+	}
+	writePageLinks(w, r, pager)
 	if api(r) {
-		writeJSON(w, 200, events)
+		writeJSON(w, 200, page.Items)
 		return nil
 	}
-	divisions, err := a.store.Divisions(r.Context(), actor)
+	divisions, err := a.store.DivisionOptions(r.Context(), actor)
 	if err != nil {
 		return err
 	}
-	next := ""
-	if len(events) == 50 {
-		q.Set("before", strconv.FormatInt(events[len(events)-1].ID, 10))
-		next = "?" + q.Encode()
-	}
 	pageData := struct {
-		Items          []model.Event
-		Filter         model.AuditFilter
-		From, To, Next string
-		Divisions      []model.Division
-	}{events, f, q.Get("from"), q.Get("to"), next, divisions}
-	a.success(w, r, view.Page{Page: "audit", Title: "Audit trail", Subtitle: "Review the actions recorded for your company.", Active: "audit", Actor: actor, CSRF: csrf, Data: pageData}, events)
+		Items     []model.Event
+		Filter    model.AuditFilter
+		From, To  string
+		Divisions []model.Division
+		Pager     view.Pagination
+	}{page.Items, f, q.Get("from"), q.Get("to"), divisions, pager}
+	a.success(w, r, view.Page{Page: "audit", Title: "Audit trail", Subtitle: "Review the actions recorded for your company.", Active: "audit", Actor: actor, CSRF: csrf, Data: pageData}, page.Items)
 	return nil
 }

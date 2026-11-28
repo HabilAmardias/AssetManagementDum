@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,14 +252,3 @@ func (a *App) source(r *http.Request) string {
 }
 
 func intValue(s string) int64 { result, _ := strconv.ParseInt(s, 10, 64); return result }
-
-func offset(v url.Values) int { return int(min(max(0, intValue(v.Get("page"))-1), 100000)) * 50 }
-
-func nextPage(r *http.Request, count int) string {
-	if count < 50 {
-		return ""
-	}
-	q := r.URL.Query()
-	q.Set("page", strconv.Itoa(offset(q)/50+2))
-	return "?" + q.Encode()
-}

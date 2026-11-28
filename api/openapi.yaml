@@ -66,9 +66,13 @@ paths:
   /dashboard:
     get:
       summary: Read approved asset counts and pending request counts
+      parameters:
+        - {name: category_page, in: query, schema: {type: integer, minimum: 1, maximum: 100001, default: 1}}
       responses:
         '200':
-          description: Division totals and asset counts by category and status
+          description: Division totals, one page of up to 50 asset categories, and all status counts
+          headers:
+            Link: {$ref: '#/components/headers/PaginationLink'}
           content:
             application/json:
               schema:
@@ -92,7 +96,9 @@ paths:
         - {name: status, in: query, schema: {$ref: '#/components/schemas/AssetStatus'}}
       responses:
         '200':
-          description: Asset page
+          description: Page of up to 50 assets
+          headers:
+            Link: {$ref: '#/components/headers/PaginationLink'}
           content:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/Asset'}}
@@ -118,7 +124,9 @@ paths:
         - {name: mine, in: query, schema: {type: string, enum: ['1']}}
       responses:
         '200':
-          description: Visible request page
+          description: Page of up to 50 visible requests
+          headers:
+            Link: {$ref: '#/components/headers/PaginationLink'}
           content:
             application/json:
               schema:
@@ -191,7 +199,10 @@ paths:
       summary: List active company users as an Admin
       parameters: [{$ref: '#/components/parameters/Page'}]
       responses:
-        '200': {description: Company user page}
+        '200':
+          description: Page of up to 50 company users
+          headers:
+            Link: {$ref: '#/components/headers/PaginationLink'}
         default: {$ref: '#/components/responses/Error'}
     post:
       summary: Create a company user as an Admin
@@ -296,9 +307,12 @@ paths:
   /divisions:
     get:
       summary: List divisions as a company Admin
+      parameters: [{$ref: '#/components/parameters/Page'}]
       responses:
         '200':
-          description: Company divisions
+          description: Page of up to 50 company divisions
+          headers:
+            Link: {$ref: '#/components/headers/PaginationLink'}
           content:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/Division'}}
@@ -343,6 +357,7 @@ paths:
   /audit-events:
     get:
       summary: List company audit events as an Admin, newest first
+      description: Follow the Link header for older or newer results. Use at most one cursor.
       parameters:
         - {name: actor, in: query, schema: {type: string}}
         - {name: action, in: query, schema: {type: string}}
@@ -351,10 +366,13 @@ paths:
         - {name: division, in: query, schema: {type: string}, description: Filter by division ID}
         - {name: from, in: query, schema: {type: string}, description: Inclusive UTC date or RFC 3339 timestamp}
         - {name: to, in: query, schema: {type: string}, description: Inclusive UTC date or exclusive RFC 3339 timestamp}
-        - {name: before, in: query, schema: {type: integer}, description: Return events with IDs less than this cursor}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}, description: Return the closest older events with IDs less than this cursor}
+        - {name: after, in: query, schema: {type: integer, format: int64, minimum: 1}, description: Return the closest newer events with IDs greater than this cursor}
       responses:
         '200':
           description: Up to 50 audit events
+          headers:
+            Link: {$ref: '#/components/headers/PaginationLink'}
           content:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/Event'}}
@@ -372,7 +390,11 @@ components:
       name: X-CSRF-Token
   parameters:
     ID: {name: id, in: path, required: true, schema: {type: string}}
-    Page: {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+    Page: {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100001, default: 1}}
+  headers:
+    PaginationLink:
+      description: Relative URLs for available first, prev and next pages, with active filters included. Omitted when there are no available links.
+      schema: {type: string}
   requestBodies:
     DivisionName:
       required: true

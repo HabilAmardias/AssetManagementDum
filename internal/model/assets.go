@@ -39,14 +39,14 @@ func (s *Store) Asset(ctx context.Context, actor Actor, id string) (Asset, error
 
 type AssetFilter struct {
 	Query, Category, Status string
-	Offset                  int
+	Offset, Limit           int
 }
 
 func (s *Store) Assets(ctx context.Context, actor Actor, f AssetFilter) ([]Asset, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+assetColumns+` FROM assets WHERE company_id=$1 AND division_id=$2 AND removed_at IS NULL
 		AND ($3='' OR position(lower($3) IN lower(name || ' ' || tag || ' ' || location))>0)
-		AND ($4='' OR category=$4) AND ($5='' OR status=$5) ORDER BY name,id LIMIT 50 OFFSET $6`,
-		actor.CompanyID, actor.DivisionID, f.Query, f.Category, f.Status, f.Offset)
+		AND ($4='' OR category=$4) AND ($5='' OR status=$5) ORDER BY name,id LIMIT $7 OFFSET $6`,
+		actor.CompanyID, actor.DivisionID, f.Query, f.Category, f.Status, f.Offset, f.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -92,14 +92,15 @@ type Dashboard struct {
 	Statuses     []Count `json:"statuses"`
 }
 
-func (s *Store) Dashboard(ctx context.Context, actor Actor) (Dashboard, error) {
+func (s *Store) Dashboard(ctx context.Context, actor Actor, categoryOffset, categoryLimit int) (Dashboard, error) {
 	d := Dashboard{DivisionID: actor.DivisionID, DivisionName: actor.DivisionName, Categories: []Count{}, Statuses: []Count{}}
 	var categories, statuses []byte
 	err := s.db.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM assets WHERE company_id=$1 AND division_id=$5 AND removed_at IS NULL),
 		queues.checker, queues.signer,
 		COALESCE((SELECT jsonb_agg(jsonb_build_object('name',category,'total',n) ORDER BY n DESC,category)
-			FROM (SELECT category,count(*) n FROM assets WHERE company_id=$1 AND division_id=$5 AND removed_at IS NULL GROUP BY category) totals),'[]'::jsonb),
+			FROM (SELECT category,count(*) n FROM assets WHERE company_id=$1 AND division_id=$5 AND removed_at IS NULL GROUP BY category
+				ORDER BY n DESC,category LIMIT $6 OFFSET $7) totals),'[]'::jsonb),
 		COALESCE((SELECT jsonb_agg(jsonb_build_object('name',status,'total',n) ORDER BY status)
 			FROM (SELECT status,count(*) n FROM assets WHERE company_id=$1 AND division_id=$5 AND removed_at IS NULL GROUP BY status) totals),'[]'::jsonb)
 		FROM (
@@ -107,7 +108,7 @@ func (s *Store) Dashboard(ctx context.Context, actor Actor) (Dashboard, error) {
 			       count(*) FILTER (WHERE review_access.can_sign) AS signer
 			FROM requests r `+requestEligibility+`
 			WHERE r.company_id=$1 AND r.division_id=$5 AND (($3 AND r.state='pending_checker') OR ($4 AND r.state='pending_signer'))
-		) queues`, actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.DivisionID).
+		) queues`, actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.DivisionID, categoryLimit, categoryOffset).
 		Scan(&d.Total, &d.Checker, &d.Signer, &categories, &statuses)
 	if err != nil {
 		return Dashboard{}, err

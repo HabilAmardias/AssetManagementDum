@@ -116,7 +116,7 @@ func scanRequest(row scanRow, extra ...any) (Request, error) {
 	return r, json.Unmarshal(after, &r.After)
 }
 
-func (s *Store) Requests(ctx context.Context, actor Actor, state string, own bool, offset int) ([]ListedRequest, error) {
+func (s *Store) Requests(ctx context.Context, actor Actor, state string, own bool, offset, limit int) ([]ListedRequest, error) {
 	if !own && ((state == PendingChecker && !actor.Roles.Has(Checker)) || (state == PendingSigner && !actor.Roles.Has(Signer))) {
 		return nil, ErrForbidden
 	}
@@ -128,8 +128,8 @@ func (s *Store) Requests(ctx context.Context, actor Actor, state string, own boo
 			WHEN $6='pending_signer' THEN review_access.can_sign
 			ELSE `+requestVisible+`
 		END
-		ORDER BY r.submitted_at DESC,r.id DESC LIMIT 50 OFFSET $8`,
-		actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), state, own, offset, actor.DivisionID)
+		ORDER BY r.submitted_at DESC,r.id DESC LIMIT $10 OFFSET $8`,
+		actor.CompanyID, actor.ID, actor.Roles.Has(Checker), actor.Roles.Has(Signer), actor.Roles.Has(Admin), state, own, offset, actor.DivisionID, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -15,7 +15,7 @@
       </tr>{{end}}</tbody>
     </table></div>
     {{else}}<div class="panel-content empty">No assets match this view.</div>{{end}}
-    {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Next page</a></div>{{end}}
+    {{template "pagination" .Data.Pager}}
   </section>
 {{end}}
 

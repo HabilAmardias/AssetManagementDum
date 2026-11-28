@@ -5,7 +5,7 @@
     <tbody>{{range .Data.Items}}<tr><td><a class="record" href="/users/{{.ID}}">{{.Name}}</a></td><td>{{.Username}}</td>
     <td>{{.StaffRef}}</td><td>{{.DivisionName}}</td><td>{{range .Roles}}<span class="pill neutral">{{.}}</span> {{else}}<span class="muted">None</span>{{end}}</td></tr>{{end}}</tbody>
   </table></div>{{else}}<div class="panel-content empty">No users in this view.</div>{{end}}
-  {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Next page</a></div>{{end}}
+  {{template "pagination" .Data.Pager}}
   </section>
 {{end}}
 
@@ -87,14 +87,16 @@
     <section class="panel">
       <div class="panel-header"><h2>Company divisions</h2></div>
       <div class="panel-content form-stack">
-      {{range .Data}}
+      {{range .Data.Items}}
         <form action="/divisions/{{.ID}}" method="post" data-pending="Saving division name…" data-success="Division name saved." class="form-stack">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="page" value="{{$.Data.Pager.Number}}">
           <label>Division name{{if .IsDefault}} (default){{end}}<input name="name" value="{{.Name}}" maxlength="100" required></label>
           <button type="submit" class="secondary">Save name</button>
         </form>
-      {{end}}
+      {{else}}<p class="empty">There are no divisions on this page.</p>{{end}}
       </div>
+      {{template "pagination" .Data.Pager}}
     </section>
     <section class="panel">
       <div class="panel-header"><h2>Add division</h2></div>
@@ -152,6 +154,6 @@
       {{if .RequestID}}<small class="block"><a href="/audit-events?request={{.RequestID}}">Request #{{short .RequestID}}</a></small>{{end}}</td>
       <td><span class="pill {{.Outcome}}">{{title .Outcome}}</span></td></tr>{{end}}</tbody>
     </table></div>{{else}}<div class="panel-content empty">There are no events matching these filters.</div>{{end}}
-    {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Older events</a></div>{{end}}
+    {{template "pagination" .Data.Pager}}
   </section>
 {{end}}

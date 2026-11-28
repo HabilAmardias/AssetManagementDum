@@ -7,7 +7,7 @@
   </div>{{end}}
   <section class="panel">
     {{template "request-table" .Data.Items}}
-    {{if .Data.Next}}<div class="panel-content"><a class="button secondary" href="{{.Data.Next}}">Next page</a></div>{{end}}
+    {{template "pagination" .Data.Pager}}
   </section>
 {{end}}
 

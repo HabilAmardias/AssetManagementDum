@@ -244,36 +244,52 @@ func (s *Store) Denial(ctx context.Context, actor Actor, kind, id, action string
 type AuditFilter struct {
 	Actor, Action, Resource, Request, Division string
 	From, To                                   *time.Time
-	Before                                     int64
+	Before, After                              int64
 }
 
-func (s *Store) Events(ctx context.Context, actor Actor, f AuditFilter) ([]Event, error) {
+type AuditPage struct {
+	Items        []Event
+	Newer, Older bool
+}
+
+func (s *Store) Events(ctx context.Context, actor Actor, f AuditFilter, limit int) (AuditPage, error) {
 	if !actor.Roles.Has(Admin) {
-		return nil, ErrForbidden
+		return AuditPage{}, ErrForbidden
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.company_id,e.actor_id,e.resource_type,e.resource_id,e.action,e.outcome,e.at,e.request_id,e.asset_id,e.detail,
-		COALESCE(e.division_id,''),COALESCE(d.name,'')
-		FROM audit_events e LEFT JOIN divisions d ON d.company_id=e.company_id AND d.id=e.division_id
-		WHERE e.company_id=$1 AND ($2='' OR e.actor_id=$2) AND ($3='' OR e.action=$3)
-		AND ($4='' OR e.resource_id=$4 OR e.resource_type=$4) AND ($5='' OR e.request_id=$5)
-		AND ($6::timestamptz IS NULL OR e.at >= $6) AND ($7::timestamptz IS NULL OR e.at < $7)
-		AND ($8::bigint=0 OR e.id < $8) AND ($9='' OR e.division_id=$9) ORDER BY e.id DESC LIMIT 50`, actor.CompanyID, f.Actor, f.Action, f.Resource, f.Request, f.From, f.To, f.Before, f.Division)
+	cursor, window := f.Before, "($8::bigint=0 OR id < $8) ORDER BY id DESC"
+	if f.After > 0 {
+		cursor, window = f.After, "id > $8 ORDER BY id ASC"
+	}
+	// Select the closest window in either direction, then return it newest first.
+	rows, err := s.db.QueryContext(ctx, `WITH scoped AS NOT MATERIALIZED (
+		SELECT * FROM audit_events WHERE company_id=$1 AND ($2='' OR actor_id=$2) AND ($3='' OR action=$3)
+		AND ($4='' OR resource_id=$4 OR resource_type=$4) AND ($5='' OR request_id=$5)
+		AND ($6::timestamptz IS NULL OR at >= $6) AND ($7::timestamptz IS NULL OR at < $7) AND ($9='' OR division_id=$9)
+	), page AS (
+		SELECT * FROM scoped WHERE `+window+` LIMIT $10
+	)
+	SELECT p.id,p.company_id,p.actor_id,p.resource_type,p.resource_id,p.action,p.outcome,p.at,p.request_id,p.asset_id,p.detail,
+		COALESCE(p.division_id,''),COALESCE(d.name,''),
+		EXISTS (SELECT 1 FROM scoped WHERE id > (SELECT max(id) FROM page)),
+		EXISTS (SELECT 1 FROM scoped WHERE id < (SELECT min(id) FROM page))
+	FROM page p LEFT JOIN divisions d ON d.company_id=p.company_id AND d.id=p.division_id ORDER BY p.id DESC`,
+		actor.CompanyID, f.Actor, f.Action, f.Resource, f.Request, f.From, f.To, cursor, f.Division, limit)
 	if err != nil {
-		return nil, err
+		return AuditPage{}, err
 	}
 	defer rows.Close()
-	result := []Event{}
+	result := AuditPage{Items: []Event{}}
 	for rows.Next() {
 		var e Event
 		var detail []byte
-		if err := rows.Scan(&e.ID, &e.CompanyID, &e.ActorID, &e.ResourceType, &e.ResourceID, &e.Action, &e.Outcome, &e.At, &e.RequestID, &e.AssetID, &detail, &e.DivisionID, &e.DivisionName); err != nil {
-			return nil, err
+		if err := rows.Scan(&e.ID, &e.CompanyID, &e.ActorID, &e.ResourceType, &e.ResourceID, &e.Action, &e.Outcome, &e.At, &e.RequestID, &e.AssetID, &detail, &e.DivisionID, &e.DivisionName, &result.Newer, &result.Older); err != nil {
+			return AuditPage{}, err
 		}
 		if err := json.Unmarshal(detail, &e.Detail); err != nil {
-			return nil, err
+			return AuditPage{}, err
 		}
 		e.At = e.At.UTC()
-		result = append(result, e)
+		result.Items = append(result.Items, e)
 	}
 	return result, rows.Err()
 }

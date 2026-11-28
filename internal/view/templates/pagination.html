@@ -1,0 +1,10 @@
+{{define "pagination"}}
+  {{if or .First .Previous .Next}}
+  <nav class="pagination" aria-label="{{.Label}}">
+    {{if .First}}<a class="button secondary" href="{{.First}}">{{if .Number}}First{{else}}Newest{{end}}</a>{{end}}
+    {{if .Previous}}<a class="button secondary" rel="prev" href="{{.Previous}}">{{if .Number}}Previous{{else}}Newer{{end}}</a>{{end}}
+    {{if .Number}}<span aria-current="page">Page {{.Number}}</span>{{end}}
+    {{if .Next}}<a class="button secondary" rel="next" href="{{.Next}}">{{if .Number}}Next{{else}}Older{{end}}</a>{{end}}
+  </nav>
+  {{end}}
+{{end}}

@@ -36,6 +36,8 @@ Inventory and approval work are scoped to the active account’s division. Admin
 
 See [the OpenAPI contract](api/openapi.yaml) for the JSON routes. API clients save the session cookie and the csrf_token returned by POST /api/v1/sessions. Send both the cookie and the X-CSRF-Token header on authenticated writes. The browser uses the same workflow operations with ordinary form submissions. GET /healthz checks the database connection.
 
+Asset, proposal, user and division lists return up to 50 records per page. The dashboard category counts use `category_page`. Audit events use the `before` and `after` cursors and are always returned newest first. Follow the response’s `Link` header for available pages. Pagination links retain the active filters.
+
 ## Verification
 
 ```sh

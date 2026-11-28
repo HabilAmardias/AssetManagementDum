@@ -430,3 +430,25 @@ button:disabled { opacity: .65; }
   .metric strong { font-size: 1.9rem; }
   .toast-stack { right: var(--space-2); bottom: var(--space-2); width: calc(100% - 2rem); }
 }
+
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.pagination .button {
+  margin: 0;
+  padding-inline: .8rem;
+  color: var(--ink);
+  font-size: .85rem;
+}
+.pagination .button:hover { background: #f5f8fc; }
+.pagination > span {
+  padding-inline: .35rem;
+  color: var(--muted);
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+}

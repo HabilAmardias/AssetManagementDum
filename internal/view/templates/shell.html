@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>{{.Title}} · Asset Register</title>
-  <link rel="stylesheet" href="/static/app.css?v=2">
+  <link rel="stylesheet" href="/static/app.css?v=3">
   <script src="/static/app.js?v=2" defer></script>
 </head>
 <body>
@@ -162,8 +162,9 @@
       {{range .Data.Summary.Categories}}
         <a href="/assets?category={{.Name}}"><span>{{.Name}}</span><strong>{{.Total}}</strong></a>
         <meter min="0" max="{{$.Data.Summary.Total}}" value="{{.Total}}" aria-label="{{.Name}} asset count">{{.Total}}</meter>
-      {{else}}<p class="empty">Categories appear after the first asset is approved.</p>{{end}}
+      {{else}}<p class="empty">{{if .Data.Summary.Total}}There are no categories on this page.{{else}}Categories appear after the first asset is approved.{{end}}</p>{{end}}
       </div>
+      {{template "pagination" .Data.CategoryPager}}
     </section>
     <section class="panel">
       <div class="panel-header"><h2>Assets by status</h2></div>
@@ -178,6 +179,7 @@
   {{if .Actor.Roles}}<section class="panel recent">
     <div class="panel-header"><h2>Recent requests</h2>{{if eq .Actor.Roles 1}}<a href="/requests?mine=1">My proposals</a>{{else}}<a href="/requests">View requests</a>{{end}}</div>
     {{template "request-table" .Data.Recent}}
+    {{template "pagination" .Data.RequestPager}}
   </section>{{end}}
 {{end}}
 

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"strconv"
 
 	"assetregister/internal/model"
 	"assetregister/internal/view"
@@ -31,11 +32,19 @@ func (a *App) moveUser(w http.ResponseWriter, r *http.Request, actor model.Actor
 }
 
 func (a *App) divisions(w http.ResponseWriter, r *http.Request, actor model.Actor, csrf string) error {
-	divisions, err := a.store.Divisions(r.Context(), actor)
+	size := listSize
+	limit := size + 1
+	divisions, err := a.store.Divisions(r.Context(), actor, (pageNumber(r.URL.Query(), "page")-1)*size, &limit)
 	if err != nil {
 		return err
 	}
-	a.success(w, r, view.Page{Page: "divisions", Title: "Divisions", Subtitle: "Manage the divisions available for user assignment.", Active: "divisions", Actor: actor, CSRF: csrf, Data: divisions}, divisions)
+	divisions, pager := paginate(r, "page", "Division pages", size, divisions)
+	writePageLinks(w, r, pager)
+	pageData := struct {
+		Items []model.Division
+		Pager view.Pagination
+	}{divisions, pager}
+	a.success(w, r, view.Page{Page: "divisions", Title: "Divisions", Subtitle: "Manage the divisions available for user assignment.", Active: "divisions", Actor: actor, CSRF: csrf, Data: pageData}, divisions)
 	return nil
 }
 
@@ -59,6 +68,10 @@ func (a *App) saveDivision(w http.ResponseWriter, r *http.Request, actor model.A
 	if id == "" {
 		status = 201
 	}
-	a.changed(w, r, status, d, "/divisions?saved=1")
+	target := "/divisions?saved=1"
+	if page := pageNumber(r.PostForm, "page"); id != "" && page > 1 {
+		target += "&page=" + strconv.Itoa(page)
+	}
+	a.changed(w, r, status, d, target)
 	return nil
 }

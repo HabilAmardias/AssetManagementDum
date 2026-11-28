@@ -90,11 +90,11 @@ func (s *Store) User(ctx context.Context, actor Actor, id string) (User, error) 
 	return scanUser(s.db.QueryRowContext(ctx, userSelect+" WHERE u.company_id=$1 AND u.id=$2 AND u.deleted_at IS NULL", actor.CompanyID, id))
 }
 
-func (s *Store) Users(ctx context.Context, actor Actor, offset int) ([]User, error) {
+func (s *Store) Users(ctx context.Context, actor Actor, offset, limit int) ([]User, error) {
 	if !actor.Roles.Has(Admin) {
 		return nil, ErrForbidden
 	}
-	rows, err := s.db.QueryContext(ctx, userSelect+" WHERE u.company_id=$1 AND u.deleted_at IS NULL ORDER BY u.username LIMIT 50 OFFSET $2", actor.CompanyID, offset)
+	rows, err := s.db.QueryContext(ctx, userSelect+" WHERE u.company_id=$1 AND u.deleted_at IS NULL ORDER BY u.username,u.id LIMIT $3 OFFSET $2", actor.CompanyID, offset, limit)
 	if err != nil {
 		return nil, err
 	}
